@@ -27,11 +27,43 @@ def S(v):
             return "?"
 
 
+def has_table(o):
+    try:
+        o.GetTableByName("Tabular Data")
+        return True
+    except:
+        return False
+
+
+def scan(o, acc, depth=0):
+    if depth > 6:
+        return
+    try:
+        kids = list(o.Children)
+    except:
+        return
+    for k in kids:
+        if has_table(k):
+            acc.append(k)
+        else:
+            scan(k, acc, depth + 1)
+
+
+ld = None
+cands = []
 try:
-    ld = list(ExtAPI.DataModel.Tree.ActiveObjects)[0]
-except Exception as e:
-    ld = None
-    P("No selected object: %s" % e)
+    for a_ in list(ExtAPI.DataModel.Tree.ActiveObjects):
+        if has_table(a_):
+            cands.append(a_)
+except:
+    pass
+if not cands:
+    scan(ExtAPI.DataModel.Project.Model, cands)
+if cands:
+    ld = cands[0]
+    P("(imported loads found: %s)" % ", ".join([S(c.Name) for c in cands]))
+else:
+    P("No Imported Load found in the model.")
 
 if ld is not None:
     P("Selected: %s | type %s | id %s" % (S(ld.Name), S(ld.GetType().Name), S(ld.ObjectId)))
