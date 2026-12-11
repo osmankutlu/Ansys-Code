@@ -1,0 +1,3632 @@
+# ============================================================
+# ANSYS Mechanical - Cyclic Couple Setup (DENEYSEL: faces_16)
+# Ana kod: Cyclic_symmetry_V16.txt (degistirilmedi)
+# Kullanim: Tools > Run Script File | IronPython 2.7
+#
+#  faces_16 (faces_15 uzerine):
+#   - 'Add command' tiklaninca hemen bir islem penceresi acilir ve o an yapilan isi yazar
+#     (NS olusturma, cakisma/geometri kontrolu, aci tespiti, snippet ekleme, gruplama); Stop butonu yok
+#   - Her Add command icin ayri grup yerine TEK ortak grup ('Cyclic_Couple_NS'): grup varsa icindekiler
+#     korunup yeni NS'ler eklenir (grup acilip yeniden olusturulur)
+#  faces_15 (faces_14 uzerine):
+#   - 'Select from model' ile Add command: once secilen face'lerden YUZEY tabanli bir NS ('<ad>_Surf')
+#     olusturulur, sonra node'lara cevrilen node-based NS ('<ad>') olusturulur (komut bunu kullanir);
+#     iki NS birlikte bir gruba ('<ad>_Group') alinir. Grup/yuzey NS olusmazsa komut yine eklenir (kisa not)
+#  faces_14 (faces_13 uzerine):
+#   - 'Check couples' artik solver CALISTIRMAZ: node koordinatlarindan CPCYC eslesmesini simule eder
+#     (couple_geometry_test_3). Eslesme, eksik node, gevsek cift, aci tutarliligi ve komutlar arasi
+#     node cakismasi kontrol edilir. Cozulmus analizi bozmaz, hizlidir
+#   - Yeni 'Verify with solver' butonu: eski solver'li dogrulama (analizi calistirir)
+#   - 'Add command' oncesi geometrik on kontrol: aci yanlis / node eksik / cift gevsekse sorar
+#   - Sonuc ekranina 'Copy details' butonu; rapordaki sayilar nokta ondalikli
+#  faces_13 (faces_12 uzerine):
+#   - 'Birden fazla couple command var' uyarisi kaldirildi; uyari sadece node cakismasi varsa verilir
+#  faces_12 (faces_11 uzerine):
+#   - Alan cipinde Side A / Side B face alanlari da yazilir
+#   - 'Add command' oncesi node cakisma kontrolu: yeni komutun node'lari mevcut couple komutlariyla
+#     (veya birbiriyle) cakisiyorsa sorar; Yes -> cakisan node'lar yeni komuttan cikarilir
+#     (yeni '<NS>_Unique' node NS olusturulur ve komut onunla yazilir)
+#  faces_11 (faces_10 uzerine):
+#   - Sonuc ekranindaki uyarilar kisaltildi (kaymalar giderildi); Add command sonrasi tek satirlik bildirim
+#  faces_10 (faces_9 uzerine):
+#   - 'Run' butonu 'Add command' oldu: sadece couple command snippet'ini (ve gerekirse node NS'i)
+#     sisteme ekler; analizi CALISTIRMAZ. Dogrulama icin 'Check couples' butonu kullanilir
+#  faces_9 (faces_8 uzerine):
+#   - 'Check couples' butonu: yeni komut eklemeden, analizdeki mevcut (suppress olmayan) couple
+#     snippet'lerini calistirip dogrular. Faceleri secip komutu yazdiktan, kodu kapatip baska
+#     zaman tekrar acarak da kullanilabilir (NS / CS / aci secimi gerekmez, sadece analiz)
+#   - Dosya tamamen ASCII (unicode karakterler \uXXXX kacisli)
+#  faces_8 (faces_7 uzerine):
+#   - Analizde onceden girilmis (suppress OLMAYAN) CPCYC iceren command snippet'leri taranir
+#     (bu aracin snippet'i de, kullanicinin elle yazdigi ilk komut da) ve sonuclari gosterilir:
+#     couple olmus / olmamis (PASS / FAIL / NOT COUPLED)
+#   - Uyarilar: birden fazla couple command varsa, ayni NS birden fazla komutta kullaniliyorsa,
+#     ayni node'lar birden fazla couple command tarafindan couple edildiyse
+#   - Bir NS hic couple olmazsa (erken durdurma) diger sonuclar yine de raporlanir
+#  faces_7 (faces_6 uzerine):
+#   - 'Select from model' solda ve varsayilan; Name Selection(s) sagda
+#   - Tasarim C: ust sirada butonlar (Apply faces | Exclude edge nodes | Clear all),
+#     altinda sayi kartlari (faces / nodes / excluded) ve alan eslesme cipi
+#  faces_6 (faces_5 uzerine):
+#   - Edge butonlari 'Exclude edge nodes' / 'Clear excluded' (node'larin cikarildigi acik yazilir)
+#   - Sector Angle: 'Auto-detect angle' tiki ve alan yan yana, tek satir
+#  faces_5 (faces_4 uzerine):
+#   - Edge dislama da face gibi 'Apply edges' / 'Clear edges' ile onaylanir (secim degistirir, birikmez)
+#  faces_4 (faces_3 uzerine):
+#   - Face secimi (Apply) sonrasi 'Exclude edges': grafik ekraninda secilen edge'lerin (line) node'lari
+#     couple'a dahil edilmez (yeni olusturulan node NS'ten cikarilir)
+#  faces_3 (faces_2 uzerine):
+#   - NS ve 'Select from model' yan yana; face secimi 'Apply' ile onaylanir (durum etiketi)
+#   - Secilen face'lerin iki sektor yuzundeki alan toplamlari karsilastirilir ve gosterilir
+#  faces_2:
+#   - Yeni arayuz stili (GroupBox'lar, mavi/gri butonlar, kaydirilabilir panel)
+#   - Name Selection: dropdown satirlari + [+] [-] ile birden fazla NS secimi
+#   - "Select from model": NS yerine grafik ekraninda secilen face'ler kullanilabilir
+#   - NS node-based olmak zorunda degil: face/geometri tabanli NS ise node'lara cevrilir
+#     (node-based yeni bir NS olusturulur ve o kullanilir)
+# ============================================================
+
+import re
+import os
+import math
+import clr
+clr.AddReference("System.Windows.Forms")
+clr.AddReference("System.Drawing")
+
+from System.Windows.Forms import (
+    Form, Label, ComboBox, Button, TextBox,
+    FormBorderStyle, FormStartPosition, DialogResult,
+    MessageBox, MessageBoxButtons, MessageBoxIcon,
+    ComboBoxStyle, ScrollBars, DockStyle, Application, Panel, Clipboard, FlatStyle,
+    ProgressBar, ProgressBarStyle, Timer, MethodInvoker, HorizontalAlignment, FormWindowState,
+    CheckedListBox, CheckBox, GroupBox, RadioButton
+)
+from System.Drawing import Size, Point, Font, FontStyle, Color, ContentAlignment, SystemColors
+from System.IO import File, FileStream, FileMode, FileAccess, FileShare, StreamReader, SeekOrigin, Directory, SearchOption
+from System import DateTime
+from System.Threading import Thread, ThreadStart, ApartmentState, ManualResetEvent
+import System
+try:
+    from Ansys.Mechanical.DataModel.Enums import SequenceSelectionType
+except:
+    SequenceSelectionType = None
+
+FONT_NORMAL = Font("Segoe UI", 9,  FontStyle.Regular)
+FONT_BOLD   = Font("Segoe UI", 9,  FontStyle.Bold)
+FONT_TITLE  = Font("Segoe UI", 12, FontStyle.Bold)
+FONT_ITALIC = Font("Segoe UI", 8,  FontStyle.Italic)
+
+APDL_ATTRS = ("ApdlName", "APDLName", "APDL_Name")
+
+
+# ------------------------------------------------------------
+# Genel yardimcilar
+# ------------------------------------------------------------
+def get_name_selections():
+    ns_list = []
+    try:
+        cat = DataModelObjectCategory.NamedSelection
+        children = Model.NamedSelections.GetChildren(cat, True)
+        for obj in children:
+            ns_list.append(obj.Name)
+    except:
+        pass
+    return ns_list
+
+
+def find_ns_object(ns_name):
+    try:
+        cat = DataModelObjectCategory.NamedSelection
+        for obj in Model.NamedSelections.GetChildren(cat, True):
+            if str(obj.Name).upper() == str(ns_name).upper():
+                return obj
+    except:
+        pass
+    return None
+
+
+def send_apdl(analysis, apdl_code, cmd_name):
+    cmd = analysis.AddCommandSnippet()
+    cmd.Name = cmd_name
+    cmd.Input = apdl_code
+    return cmd
+
+
+def _no_scroll_cmb(cmb):
+    """Prevent mouse-wheel from changing a ComboBox selection."""
+    def _block(s, e):
+        try: e.Handled = True
+        except: pass
+    cmb.MouseWheel += _block
+    return cmb
+
+
+# ------------------------------------------------------------
+# Coordinate system / APDL Name
+# ------------------------------------------------------------
+def _find_apdl_attr(obj):
+    """(attr_adi, deger) doner. Property bulunamazsa (None, None)."""
+    for a in APDL_ATTRS:
+        try:
+            v = getattr(obj, a)
+            return a, ("" if v is None else str(v).strip())
+        except:
+            pass
+    return None, None
+
+
+def _cs_type_str(cs):
+    try:
+        return str(cs.Type)
+    except:
+        return None
+
+
+def get_coordinate_systems():
+    """Global CS haric, Cylindrical olanlari (tip okunamazsa hepsini) dondurur."""
+    all_cs = []
+    try:
+        for cs in Model.CoordinateSystems.Children:
+            try:
+                if str(cs.Name).startswith("Global"):
+                    continue
+            except:
+                pass
+            all_cs.append(cs)
+    except:
+        pass
+    cyl = []
+    for cs in all_cs:
+        t = _cs_type_str(cs)
+        if t is None or "cylind" in t.lower():
+            cyl.append(cs)
+    return cyl if cyl else all_cs
+
+
+def collect_used_names():
+    """Cakisma kontrolu icin sistemde gecen tum APDL isimleri (BUYUK harf)."""
+    used = set()
+
+    # Tum coordinate system'lerin APDL Name'leri (Global dahil)
+    try:
+        for cs in Model.CoordinateSystems.Children:
+            a, v = _find_apdl_attr(cs)
+            if v:
+                used.add(v.upper())
+    except:
+        pass
+
+    # Diger objelerin APDL Name'leri (varsa)
+    for cat_name in ("CoordinateSystem", "RemotePoint"):
+        try:
+            cat = getattr(DataModelObjectCategory, cat_name)
+            for obj in Model.GetChildren(cat, True):
+                a, v = _find_apdl_attr(obj)
+                if v:
+                    used.add(v.upper())
+        except:
+            pass
+
+    # Tum command snippet'lerde gecen kelimeler (parametre cakismasina karsi)
+    try:
+        snippets = Model.GetChildren(DataModelObjectCategory.CommandSnippet, True)
+        for sn in snippets:
+            try:
+                txt = str(sn.Input)
+            except:
+                continue
+            for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", txt):
+                used.add(tok.upper())
+    except:
+        pass
+
+    return used
+
+
+def ensure_apdl_name(cs):
+    """
+    CS'in APDL Name'ini dondurur. Bos ise benzersiz bir isim uretip atar.
+    Donus: (name, newly_assigned, error_text)
+    """
+    attr, val = _find_apdl_attr(cs)
+    if attr is None:
+        return None, False, "Could not read the 'APDL Name' property of this coordinate system."
+
+    if val:
+        return val, False, None
+
+    used = collect_used_names()
+    base = "ccs_cyc"
+    new_name = base
+    n = 1
+    while new_name.upper() in used:
+        n += 1
+        new_name = "{}{}".format(base, n)
+
+    try:
+        setattr(cs, attr, new_name)
+    except Exception as ex:
+        return None, False, (
+            "APDL Name is empty and could not be assigned automatically:\n" + str(ex) +
+            "\n\nPlease type an APDL Name in the coordinate system details and try again."
+        )
+
+    chk_attr, chk_val = _find_apdl_attr(cs)
+    if chk_val != new_name:
+        return None, False, (
+            "APDL Name is empty and the automatic assignment did not stick.\n\n"
+            "Please type an APDL Name in the coordinate system details and try again."
+        )
+    return new_name, True, None
+
+
+# ------------------------------------------------------------
+# Name selection -> node seti (model tarafi)
+# ------------------------------------------------------------
+def get_ns_node_set(ns_name, analysis):
+    """(node_id_set veya None, not) doner."""
+    ns_obj = find_ns_object(ns_name)
+    if ns_obj is None:
+        return None, "NS not found in model"
+    try:
+        sel = ns_obj.Location
+        ids = list(sel.Ids)
+    except:
+        return None, "NS location not readable"
+
+    try:
+        stype = str(sel.SelectionType)
+    except:
+        return None, "NS selection type unknown"
+
+    if "Node" in stype:
+        return set(ids), "node-based NS"
+
+    # Geometri tabanli NS: mesh region uzerinden node'lari topla
+    mesh = None
+    try:
+        mesh = analysis.MeshData
+    except:
+        try:
+            mesh = Model.Analyses[0].MeshData
+        except:
+            mesh = None
+    if mesh is None:
+        return None, "mesh data not available"
+
+    nodes = set()
+    for rid in ids:
+        try:
+            region = mesh.MeshRegionById(rid)
+            for nid in region.NodeIds:
+                nodes.add(nid)
+        except:
+            pass
+    if not nodes:
+        return None, "could not collect nodes from geometry NS"
+    return nodes, "geometry NS via mesh regions"
+
+
+# ------------------------------------------------------------
+# Sector angle: iki yuzdeki node'larin theta farki (secilen silindirik CS'e gore)
+# ------------------------------------------------------------
+def _vec3(v):
+    """Vector3D / liste / Quantity listesi -> (x, y, z) float. Okunamazsa None."""
+    if v is None:
+        return None
+    try:
+        return (float(v.X), float(v.Y), float(v.Z))
+    except:
+        pass
+    try:
+        out = []
+        for q in list(v)[:3]:
+            try:
+                out.append(float(q.Value))
+            except:
+                out.append(float(q))
+        if len(out) == 3:
+            return tuple(out)
+    except:
+        pass
+    return None
+
+
+def _try_attrs(obj, names):
+    for n in names:
+        try:
+            v = _vec3(getattr(obj, n))
+            if v is not None:
+                return v, n
+        except:
+            pass
+    return None, None
+
+
+def cs_frame(cs):
+    """(origin, ex, ey, ez, hata) - hata None ise tamam."""
+    org, on = _try_attrs(cs, ("Origin",))
+    if org is None:
+        try:
+            org = (float(cs.OriginX.Value), float(cs.OriginY.Value), float(cs.OriginZ.Value))
+        except:
+            org = None
+    if org is None:
+        return None, None, None, None, "coordinate system origin not readable"
+    xa, xn = _try_attrs(cs, ("XAxis", "XAxisData"))
+    za, zn = _try_attrs(cs, ("ZAxis", "ZAxisData"))
+    if xa is None or za is None:
+        return None, None, None, None, "coordinate system axes not readable"
+
+    def norm(v):
+        l = math.sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2])
+        return (v[0]/l, v[1]/l, v[2]/l) if l > 0 else v
+
+    ez = norm(za)
+    ex = norm(xa)
+    dot = ex[0]*ez[0] + ex[1]*ez[1] + ex[2]*ez[2]
+    ex = norm((ex[0]-dot*ez[0], ex[1]-dot*ez[1], ex[2]-dot*ez[2]))
+    ey = (ez[1]*ex[2]-ez[2]*ex[1], ez[2]*ex[0]-ez[0]*ex[2], ez[0]*ex[1]-ez[1]*ex[0])
+    return org, ex, ey, ez, None
+
+
+def to_cyl(p, org, k, ex, ey, ez):
+    """p: global (x,y,z); origin*k node birimine cevrilmis. -> (r, theta[0..360), z)"""
+    v = (p[0] - org[0]*k, p[1] - org[1]*k, p[2] - org[2]*k)
+    x = v[0]*ex[0] + v[1]*ex[1] + v[2]*ex[2]
+    y = v[0]*ey[0] + v[1]*ey[1] + v[2]*ey[2]
+    z = v[0]*ez[0] + v[1]*ez[1] + v[2]*ez[2]
+    return math.sqrt(x*x + y*y), math.degrees(math.atan2(y, x)) % 360.0, z
+
+
+def split_two_faces(thetas, min_n=4):
+    """[(theta, idx)] -> (A, B): cember uzerindeki en buyuk iki bosluga gore iki kume
+    (her kume [(acilmis_theta, idx)]); olmazsa None."""
+    n = len(thetas)
+    if n < min_n:
+        return None
+    s_ = sorted(thetas)
+    gaps = []
+    for i in range(n):
+        gaps.append(((s_[(i + 1) % n][0] - s_[i][0]) % 360.0, i))
+    top = sorted(gaps, reverse=True)[:2]
+    i1, i2 = sorted([top[0][1], top[1][1]])
+    A = list(s_[i1 + 1:i2 + 1])
+    B = list(s_[i2 + 1:]) + [(t + 360.0, ix) for (t, ix) in s_[:i1 + 1]]
+    if not A or not B:
+        return None
+    return A, B
+
+
+def _cstats(c):
+    v = [t for (t, ix) in c]
+    return min(v), max(v), sum(v) / len(v)
+
+
+def circ_diff(a, b):
+    """iki aci arasindaki en kucuk pozitif fark (0..180]."""
+    d = (b - a) % 360.0
+    return d if d <= 180.0 else 360.0 - d
+
+
+FACE_SPREAD_TOL = 0.01      # derece: bir yuzdeki node'larin theta dagilimi bunu asmamali
+
+
+def angle_from_points(pts, org, ex, ey, ez):
+    """
+    pts: [(node_id, (x, y, z))]. Origin birimi node biriminden farkli olabilir; birkac olcek denenir ve
+    yuz dagilimini en kucuk yapan secilir.
+    Donus: (aci, bilgi_sozlugu) veya (None, hata_metni)
+    """
+    best = None
+    origin_zero = all(abs(c) < 1e-12 for c in org)
+    for k in (1.0, 1000.0, 0.001, 25.4, 1.0 / 25.4, 10.0, 0.1):
+        th = []
+        for j, (nid, p) in enumerate(pts):
+            r, t, z = to_cyl(p, org, k, ex, ey, ez)
+            th.append((t, j))
+        sp = split_two_faces(th)
+        if sp is None:
+            continue
+        a_, b_ = _cstats(sp[0]), _cstats(sp[1])
+        tot = (a_[1] - a_[0]) + (b_[1] - b_[0])
+        if best is None or tot < best[0] - 1e-9:
+            best = (tot, k, sp, a_, b_)
+        if origin_zero:
+            break
+    if best is None:
+        return None, "nodes could not be split into two faces"
+    tot, k, (A, B), sa, sb = best
+    if (sa[1] - sa[0]) > FACE_SPREAD_TOL or (sb[1] - sb[0]) > FACE_SPREAD_TOL:
+        return None, ("theta is not constant on the faces (spread {:.4f} / {:.4f} deg) - "
+                      "check the coordinate system and the name selection").format(sa[1] - sa[0], sb[1] - sb[0])
+    ang = circ_diff(sa[2] % 360.0, sb[2] % 360.0)
+
+    def pick(c, st):
+        t, j = min(c, key=lambda e: abs(e[0] - st[2]))
+        nid, p = pts[j]
+        r, th_, z = to_cyl(p, org, k, ex, ey, ez)
+        return nid, r, th_, z
+
+    return ang, {"n1": len(A), "n2": len(B), "node1": pick(A, sa), "node2": pick(B, sb), "scale": k}
+
+
+def angle_str(ang):
+    """APDL icin kisa, nokta ondalikli metin (6 hane, sondaki sifirlar atilir)."""
+    t = "{:.6f}".format(ang).rstrip("0").rstrip(".")
+    return t if t else "0"
+
+
+def detect_sector_angle(ns_name, cs_obj, analysis):
+    """NS'in iki yuzunden sector angle bulur. Donus: (aci, bilgi) veya (None, hata_metni)."""
+    ids, note = get_ns_node_set(ns_name, analysis)
+    if not ids:
+        return None, "node set not available (" + str(note) + ")"
+    mesh = None
+    try:
+        mesh = analysis.MeshData
+    except:
+        try:
+            mesh = Model.Analyses[0].MeshData
+        except:
+            mesh = None
+    if mesh is None:
+        return None, "mesh data not available"
+    org, ex, ey, ez, err = cs_frame(cs_obj)
+    if err:
+        return None, err
+    pts = []
+    for nid in ids:
+        try:
+            nd = mesh.NodeById(nid)
+            pts.append((nid, (float(nd.X), float(nd.Y), float(nd.Z))))
+        except:
+            pass
+    if len(pts) < 4:
+        return None, "too few node coordinates could be read ({})".format(len(pts))
+    return angle_from_points(pts, org, ex, ey, ez)
+
+
+# ------------------------------------------------------------
+# Grafik ekranindaki secimden node-based Name Selection olusturma
+# ------------------------------------------------------------
+def _get_mesh(analysis):
+    try:
+        return analysis.MeshData
+    except:
+        try:
+            return Model.Analyses[0].MeshData
+        except:
+            return None
+
+
+def read_graphics_selection(analysis):
+    """
+    Grafik ekranindaki secimi okur.
+    Donus: (node_set, aciklama, hata, faces)   faces = [(face_id, alan veya None, [node ids])] (face secimiyse)
+    """
+    try:
+        sel = ExtAPI.SelectionManager.CurrentSelection
+    except Exception as ex:
+        return None, None, "the graphics selection could not be read (" + str(ex) + ")", None
+    try:
+        ids = list(sel.Ids)
+    except:
+        ids = []
+    if not ids:
+        return None, None, "nothing is selected in the graphics window", None
+    try:
+        stype = str(sel.SelectionType)
+    except:
+        stype = ""
+
+    if "Node" in stype:
+        return set(ids), "{} mesh nodes".format(len(ids)), None, None
+
+    if "Geometry" not in stype:
+        return None, None, "the selection type '" + stype + "' is not supported - select faces (or mesh nodes)", None
+
+    # sadece face'ler (body secilirse tum body'nin node'lari gelirdi); alanlari da al
+    area_by_id = {}
+    try:
+        for ent in list(sel.Entities):
+            tn = ""
+            try:
+                tn = str(ent.GetType().Name)
+            except:
+                try:
+                    tn = str(type(ent).__name__)
+                except:
+                    tn = ""
+            if tn and "face" not in tn.lower():
+                return None, None, "only faces can be used - the selection contains '" + tn + "'", None
+            try:
+                area_by_id[int(ent.Id)] = float(ent.Area)
+            except:
+                pass
+    except:
+        pass
+
+    mesh = _get_mesh(analysis)
+    if mesh is None:
+        return None, None, "mesh data not available (generate the mesh first)", None
+    nodes = set()
+    faces = []
+    bad = 0
+    for rid in ids:
+        try:
+            nl = list(mesh.MeshRegionById(rid).NodeIds)
+            for nid in nl:
+                nodes.add(nid)
+            faces.append((int(rid), area_by_id.get(int(rid)), nl))
+        except:
+            bad += 1
+    if not nodes:
+        return None, None, "no mesh nodes found on the selected faces (is the model meshed?)", None
+    desc = "{} face{}, {} nodes".format(len(ids), "" if len(ids) == 1 else "s", len(nodes))
+    if bad:
+        desc += " ({} could not be read)".format(bad)
+    return nodes, desc, None, faces
+
+
+def read_edge_nodes(analysis):
+    """Grafik ekraninda secilen edge'lerin (veya dogrudan mesh node'larin) node'lari.
+    Donus: (node_set, edge_sayisi, hata)"""
+    try:
+        sel = ExtAPI.SelectionManager.CurrentSelection
+    except Exception as ex:
+        return None, 0, "the graphics selection could not be read (" + str(ex) + ")"
+    try:
+        ids = list(sel.Ids)
+    except:
+        ids = []
+    if not ids:
+        return None, 0, "nothing is selected in the graphics window"
+    try:
+        stype = str(sel.SelectionType)
+    except:
+        stype = ""
+    if "Node" in stype:
+        return set(ids), 0, None
+    if "Geometry" not in stype:
+        return None, 0, "the selection type '" + stype + "' is not supported - select edges (lines)"
+    try:
+        for ent in list(sel.Entities):
+            tn = ""
+            try:
+                tn = str(ent.GetType().Name)
+            except:
+                try:
+                    tn = str(type(ent).__name__)
+                except:
+                    tn = ""
+            if tn and "edge" not in tn.lower():
+                return None, 0, "only edges (lines) can be excluded - the selection contains '" + tn + "'"
+    except:
+        pass
+    mesh = _get_mesh(analysis)
+    if mesh is None:
+        return None, 0, "mesh data not available"
+    nodes = set()
+    for rid in ids:
+        try:
+            for nid in mesh.MeshRegionById(rid).NodeIds:
+                nodes.add(nid)
+        except:
+            pass
+    if not nodes:
+        return None, 0, "no mesh nodes found on the selected edges"
+    return nodes, len(ids), None
+
+
+def current_selection_nodes(analysis):
+    nodes, desc, err, faces = read_graphics_selection(analysis)
+    return nodes, desc, err
+
+
+def face_area_summary(faces, mesh, cs_obj):
+    """
+    Secilen face'leri secili CS'e gore iki sektor yuzune ayirir ve alan toplamlarini karsilastirir.
+    Donus: {"a","b","diff","na","nb","ok"} veya {"err": metin}
+    """
+    if not faces:
+        return {"err": "area check needs faces"}
+    if any(f[1] is None for f in faces):
+        return {"err": "face areas could not be read"}
+    if len(faces) < 2:
+        return {"err": "select faces on both sector sides"}
+    org, ex, ey, ez, err = cs_frame(cs_obj)
+    if err:
+        return {"err": err}
+    pts = []
+    owner = []
+    for fi, (fid, area, nids) in enumerate(faces):
+        step = max(1, len(nids) // 150)
+        for nid in nids[::step]:
+            try:
+                nd = mesh.NodeById(nid)
+                pts.append((nid, (float(nd.X), float(nd.Y), float(nd.Z))))
+                owner.append(fi)
+            except:
+                pass
+    if len(pts) < 4:
+        return {"err": "too few node coordinates"}
+    ang, info = angle_from_points(pts, org, ex, ey, ez)
+    if ang is None:
+        return {"err": "sides could not be identified (" + str(info) + ")"}
+    k = info["scale"]
+    first = {}
+    for j, (nid, p) in enumerate(pts):
+        if owner[j] not in first:
+            r, t, z = to_cyl(p, org, k, ex, ey, ez)
+            first[owner[j]] = t
+    th = [(t, fi) for fi, t in first.items()]
+    sp = split_two_faces(th, 2)
+    if sp is None:
+        return {"err": "faces could not be split into two sides"}
+    A, B = sp
+    sa = sum(faces[fi][1] for (t, fi) in A)
+    sb = sum(faces[fi][1] for (t, fi) in B)
+    mx = max(sa, sb)
+    diff = abs(sa - sb) / mx * 100.0 if mx > 0 else 0.0
+    return {"a": sa, "b": sb, "diff": diff, "na": len(A), "nb": len(B), "ok": diff <= 1.0}
+
+
+def free_ns_name(base):
+    """'<base>_<k>' biciminde kullanilmayan ilk Name Selection adi."""
+    used = set(str(n).upper() for n in get_name_selections())
+    k = 1
+    while (base + "_" + str(k)).upper() in used:
+        k += 1
+    return base + "_" + str(k)
+
+
+def make_node_ns(node_ids, base="Cyclic_Faces", name=None):
+    """Verilen node'lardan node-based Name Selection olusturur. Donus: (ns_nesnesi, ad, None) / (None, None, hata)."""
+    if not name:
+        name = free_ns_name(base)
+
+    ns = None
+    try:
+        ns = Model.AddNamedSelection()
+        ns.Name = name
+    except Exception as ex:
+        return None, None, "the name selection could not be created: " + str(ex)
+
+    ids = sorted(int(i) for i in node_ids)
+    last = None
+    done = False
+    converters = [lambda x: x]
+    try:
+        converters.append(lambda x: System.Array[int](x))
+    except:
+        pass
+    try:
+        from System.Collections.Generic import List
+        converters.append(lambda x: List[int](x))
+    except:
+        pass
+    for conv in converters:
+        try:
+            si = ExtAPI.SelectionManager.CreateSelectionInfo(SelectionTypeEnum.MeshNodes)
+            si.Ids = conv(ids)
+            ns.Location = si
+            n_set = len(list(ns.Location.Ids))
+            if n_set == len(ids):
+                done = True
+                break
+            last = "only {} of {} nodes were assigned".format(n_set, len(ids))
+        except Exception as ex:
+            last = str(ex)
+    if not done:
+        try:
+            ns.Delete()
+        except:
+            pass
+        return None, None, "the nodes could not be assigned to the name selection: " + str(last)
+    try:
+        ExtAPI.DataModel.Tree.Refresh()
+    except:
+        pass
+    return ns, name, None
+
+
+def make_face_ns(face_ids, name):
+    """Verilen face id'lerinden YUZEY (geometri) tabanli Name Selection olusturur. Donus: (ns_nesnesi, None) / (None, hata)."""
+    ns = None
+    try:
+        ns = Model.AddNamedSelection()
+        ns.Name = name
+    except Exception as ex:
+        return None, "could not be created: " + str(ex)
+    ids = sorted(int(i) for i in face_ids)
+    last = None
+    done = False
+    converters = [lambda x: x]
+    try:
+        converters.append(lambda x: System.Array[int](x))
+    except:
+        pass
+    try:
+        from System.Collections.Generic import List
+        converters.append(lambda x: List[int](x))
+    except:
+        pass
+    for conv in converters:
+        try:
+            si = ExtAPI.SelectionManager.CreateSelectionInfo(SelectionTypeEnum.GeometryEntities)
+            si.Ids = conv(ids)
+            ns.Location = si
+            n_set = len(list(ns.Location.Ids))
+            if n_set == len(ids):
+                done = True
+                break
+            last = "only {} of {} faces were assigned".format(n_set, len(ids))
+        except Exception as ex:
+            last = str(ex)
+    if not done:
+        # son care: grafik ekranindaki guncel secim ayni face'lerse onu ata
+        try:
+            cur = ExtAPI.SelectionManager.CurrentSelection
+            if sorted(int(i) for i in cur.Ids) == ids:
+                ns.Location = cur
+                if len(list(ns.Location.Ids)) == len(ids):
+                    done = True
+        except:
+            pass
+    if not done:
+        try:
+            ns.Delete()
+        except:
+            pass
+        return None, "faces could not be assigned: " + str(last)
+    try:
+        ExtAPI.DataModel.Tree.Refresh()
+    except:
+        pass
+    return ns, None
+
+
+GROUP_NAME = "Cyclic_Couple_NS"
+
+
+def _all_groups():
+    """Named Selections altindaki tum grup klasorleri."""
+    out = []
+    try:
+        for g in Model.NamedSelections.GetChildren(DataModelObjectCategory.TreeGroupingFolder, True):
+            out.append(g)
+    except:
+        pass
+    if not out:
+        try:
+            for c in Model.NamedSelections.Children:
+                try:
+                    if "TreeGroupingFolder" in str(c.GetType().Name):
+                        out.append(c)
+                except:
+                    pass
+        except:
+            pass
+    return out
+
+
+def group_objects(objs, name):
+    """
+    Agac nesnelerini 'name' adli TEK gruba alir. Grup zaten varsa icindekiler korunur: grup cozulur,
+    eski uyeler + yeni nesneler birlikte yeniden gruplanir (API'de gruba 'ekle' yok). Eski surumun
+    olusturdugu 'Cyclic_Faces_<n>_Group' gruplari da bu gruba katilir.
+    Donus: (grup, None) / (None, hata)
+    """
+    objs = [o for o in objs if o is not None]
+    if not objs:
+        return None, "nothing to group"
+    tree = ExtAPI.DataModel.Tree
+    members = []
+    for g in _all_groups():
+        try:
+            gn = str(g.Name)
+        except:
+            continue
+        if gn != name and not re.match(r"^Cyclic_Faces_\d+_Group$", gn):
+            continue
+        try:
+            kids = [o for o in list(g.Children) if o is not None]
+        except:
+            kids = []
+        try:
+            g.Ungroup()
+        except Exception as ex:
+            try:
+                tree.Ungroup(g)
+            except Exception as ex2:
+                return None, "the existing group could not be updated: " + str(ex2)
+        members.extend(kids)
+    allobjs = members + objs
+    grp = None
+    last = None
+    try:
+        grp = tree.Group(allobjs)
+    except Exception as ex:
+        last = str(ex)
+    if grp is None:
+        try:
+            tree.ActiveObjects = allobjs
+            grp = tree.Group()
+        except Exception as ex:
+            last = str(ex)
+    if grp is None:
+        # grup olustuysa nesnelerin Parent'i gruptur
+        try:
+            p = allobjs[0].Parent
+            if p is not None and "NamedSelections" not in str(p.GetType().Name):
+                grp = p
+        except:
+            pass
+    if grp is None:
+        return None, "the tree grouping failed" + (": " + last if last else "")
+    try:
+        grp.Name = name
+    except:
+        pass
+    try:
+        ExtAPI.DataModel.Tree.Refresh()
+    except:
+        pass
+    return grp, None
+
+
+# --- PARSER BEGIN -------------------------------------------------
+_RX_SEL_COMP  = re.compile(r"^\s*SELECT\s+COMPONENT\b(.*)$", re.I)
+_RX_COUPLING  = re.compile(r"COUPLING\s+DIRECT\s+\S+\s+USED\s+FOR\s+NODES\s+(.*)$", re.I)
+_RX_COUPLE_HD = re.compile(r"COUPLE\s+OFFSET\s+NODES", re.I)
+
+
+def parse_out_lines(line_iter):
+    """
+    solve.out satirlarindan couple bolumlerini cikarir.
+    Her bolum 'SELECT COMPONENT' + isimle (ayni satirda veya sonraki satirda) baslar.
+    Donus: [ {name, passes, pairs:[(satir_no, [node,...]), ...]} ]
+    """
+    sections = []
+    cur = None
+    expect_name = False
+    ln = 0
+    for raw in line_iter:
+        ln += 1
+        line = raw.rstrip("\r\n")
+        if expect_name:
+            s_ = line.strip()
+            if s_:
+                cur = {"name": s_.split()[0], "passes": 0, "pairs": []}
+                sections.append(cur)
+                expect_name = False
+            continue
+        m_sel = _RX_SEL_COMP.match(line)
+        if m_sel:
+            rest = m_sel.group(1).strip()
+            if rest:
+                cur = {"name": rest.split()[0], "passes": 0, "pairs": []}
+                sections.append(cur)
+            else:
+                expect_name = True
+            continue
+        if _RX_COUPLE_HD.search(line):
+            if cur is None:
+                cur = {"name": "(unknown)", "passes": 0, "pairs": []}
+                sections.append(cur)
+            cur["passes"] += 1
+            continue
+        m = _RX_COUPLING.search(line)
+        if m:
+            if cur is None:
+                cur = {"name": "(unknown)", "passes": 0, "pairs": []}
+                sections.append(cur)
+            nodes = [int(x) for x in re.findall(r"\d+", m.group(1))]
+            cur["pairs"].append((ln, nodes))
+    # Couple icermeyen bolumleri (ornegin baska CMSEL'ler) at
+    return [s_ for s_ in sections if s_["pairs"]]
+
+
+def analyze_section(sec, ns_nodes, ns_note):
+    """Bir NS bolumunun kontrol sonuclari (sozluk)."""
+    pairs = sec["pairs"]
+    L = len(pairs)
+    bad = []
+    counter = {}
+    for ln, nodes in pairs:
+        if len(nodes) != 2 or nodes[0] == nodes[1]:
+            bad.append((ln, nodes))
+        for n in nodes:
+            counter[n] = counter.get(n, 0) + 1
+    dups = sorted([n for n, c in counter.items() if c > 1])
+    used = set(counter.keys())
+
+    if ns_nodes is not None:
+        total = len(ns_nodes)
+        total_src = "NS node count ({})".format(ns_note)
+        missing = sorted(ns_nodes - used)
+        extra = sorted(used - ns_nodes)
+    else:
+        total = len(used)
+        total_src = "unique nodes in couples (NS count n/a: {})".format(ns_note)
+        missing, extra = None, None
+
+    c1 = (L * 2 == total)
+    c2 = (len(bad) == 0)
+    c3 = (len(dups) == 0)
+    c4 = None if missing is None else (len(missing) == 0 and len(extra) == 0)
+    ok = c1 and c2 and c3 and (c4 is not False)
+
+    if c1:
+        d1 = u"{} \u00d7 2 = {}".format(L, L * 2)
+    else:
+        d1 = u"{} \u00d7 2 = {}  (nodes: {})".format(L, L * 2, total)
+    d2 = u"all OK" if c2 else u"{} bad line(s)".format(len(bad))
+    d3 = u"all OK" if c3 else u"{} repeated".format(len(dups))
+    if c4 is None:
+        d4 = u"not available"
+    elif c4:
+        d4 = u"{} nodes match".format(len(used))
+    else:
+        d4 = u"missing {}, extra {}".format(len(missing), len(extra))
+
+    return {"name": sec["name"], "passes": sec["passes"], "lines": L, "total": total, "used": used,
+            "total_src": total_src, "ok": ok,
+            "checks": [(u"Couples = nodes / 2", c1, d1),
+                       (u"Two distinct nodes per couple", c2, d2),
+                       (u"No node used twice", c3, d3),
+                       (u"Matches name selection", c4, d4)],
+            "bad": bad, "dups": dups, "missing": missing, "extra": extra}
+
+
+def section_text(d):
+    def tag(b):
+        return "n/a " if b is None else ("OK  " if b else "FAIL")
+    out = []
+    out.append("=== NS: {} ===".format(d["name"]))
+    out.append("CPCYC passes : {}".format(d["passes"]))
+    out.append("Couple lines : {}".format(d["lines"]))
+    out.append("Total nodes  : {}   <- {}".format(d["total"], d["total_src"]))
+    out.append("")
+    for i, (lab, st, det) in enumerate(d["checks"]):
+        out.append(u"[{}] {}) {}   {}".format(tag(st), i + 1, lab, det))
+    out.append("")
+    out.append("RESULT: " + ("PASS" if d["ok"] else "FAIL"))
+    if d["bad"]:
+        out.append("")
+        out.append("Bad lines (first 10):")
+        for ln, nodes in d["bad"][:10]:
+            out.append("  line {}: nodes = {}".format(ln, nodes))
+    if d["dups"]:
+        out.append("")
+        out.append("Repeated nodes (first 10): {}".format(d["dups"][:10]))
+    if d["missing"]:
+        out.append("")
+        out.append("NS nodes not coupled (first 10): {}".format(d["missing"][:10]))
+    if d["extra"]:
+        out.append("")
+        out.append("Coupled nodes not in NS (first 10): {}".format(d["extra"][:10]))
+    return "\n".join(out)
+
+
+def verify_section(sec, ns_nodes, ns_note):
+    d = analyze_section(sec, ns_nodes, ns_note)
+    return d["ok"], section_text(d)
+# --- PARSER END ---------------------------------------------------
+
+
+# --- MEVCUT COUPLE SNIPPET TARAMA --------------------------------
+_RX_CPCYC_LINE = re.compile(r"^\s*CPCY\w*\s*,(.*)$", re.I)
+_RX_CMSEL_LINE = re.compile(r"^\s*CMSEL\s*,\s*([A-Za-z]*)\s*,\s*([^,\s]+)", re.I)
+_RX_ALLS_LINE  = re.compile(r"^\s*ALLS\b", re.I)
+_RX_NUMBER     = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)$")
+
+
+def parse_couple_snippet_text(text):
+    """
+    Snippet metnini tarar. CPCYC iceriyorsa (yorum satirlari haric) is_couple=True.
+    ns: CPCYC'den once secilen CMSEL isimleri, angle: CPCYC'nin DY alani (sayiysa).
+    """
+    cur, ns_found, angle, kcn, has = [], [], "", "", False
+    for raw in (text or "").splitlines():
+        i = raw.find("!")
+        line = (raw if i < 0 else raw[:i]).strip()
+        if not line:
+            continue
+        if _RX_ALLS_LINE.match(line):
+            cur = []
+            continue
+        m = _RX_CMSEL_LINE.match(line)
+        if m:
+            mode = m.group(1).upper()[:1]
+            nm = m.group(2)
+            if mode == "A":
+                if nm.upper() not in [c.upper() for c in cur]:
+                    cur.append(nm)
+            else:
+                cur = [nm]
+            continue
+        mc = _RX_CPCYC_LINE.match(line)
+        if mc:
+            has = True
+            for c in cur:
+                if c.upper() not in [x.upper() for x in ns_found]:
+                    ns_found.append(c)
+            parts = [x.strip() for x in mc.group(1).split(",")]
+            # CPCYC, Lab, TOLER, KCN, DX, DY ...  -> parts[0]=Lab, [1]=TOLER, [2]=KCN, [3]=DX, [4]=DY
+            if len(parts) > 2 and not kcn:
+                kcn = parts[2]
+            if len(parts) > 4 and not angle and _RX_NUMBER.match(parts[4]):
+                angle = parts[4]
+    return {"is_couple": has, "ns": ns_found, "angle": angle, "kcn": kcn}
+
+
+def _snippet_text(ch):
+    for a in ("Input", "ScriptBody", "Text"):
+        try:
+            v = getattr(ch, a)
+            if v is not None:
+                t = str(v)
+                if t.strip():
+                    return t
+        except:
+            pass
+    return ""
+
+
+def scan_existing_couples(analysis):
+    """
+    Analizdeki CPCYC iceren command snippet'leri: suppress olanlar haric.
+    Donus: (aktif_liste, suppress_sayisi); her eleman {name, ns, angle, obj}
+    """
+    active, n_supp = [], 0
+    try:
+        children = list(analysis.Children)
+    except:
+        return active, n_supp
+    for ch in children:
+        try:
+            if "CommandSnippet" not in ch.GetType().ToString():
+                continue
+            nm = str(ch.Name)
+            if nm == STOP_SNIPPET_NAME:
+                continue
+            info = parse_couple_snippet_text(_snippet_text(ch))
+            if not info["is_couple"]:
+                continue
+            supp = False
+            try:
+                supp = bool(ch.Suppressed)
+            except:
+                pass
+            if supp:
+                n_supp += 1
+                continue
+            info["name"] = nm
+            info["obj"] = ch
+            active.append(info)
+        except:
+            pass
+    return active, n_supp
+# --- TARAMA SONU --------------------------------------------------
+
+# ============================================================
+# Geometrik kontrol (solver CALISTIRMADAN) - couple_geometry_test_3'ten
+# ============================================================
+# CPCYC dongusu 0.001*i (i<=1000) tolerans dener; burada kaba kademeler kullanilir
+TOL_LEVELS = (0.002, 0.02, 0.2, 1.0)
+EARLY_ABORT_TOL = 0.02          # ana koddaki ZERO_CHECK_ITER(20) * 0.001
+ANGLE_TOL = 0.002               # derece: verilen aci ile tespit edilen aci farki
+LOOSE_FRAC = 0.05               # cift mesafesi node araliginin bu oranindan buyukse 'gevsek' eslesme
+
+
+def fnum(v, spec):
+    """Sayiyi verilen bicimde yazar; kulture bagli virgul yerine hep nokta kullanir."""
+    return ("{:" + spec + "}").format(v).replace(",", ".")
+
+
+def all_user_cs():
+    out = []
+    try:
+        for cs in Model.CoordinateSystems.Children:
+            try:
+                if str(cs.Name).startswith("Global"):
+                    continue
+            except:
+                pass
+            out.append(cs)
+    except:
+        pass
+    return out
+
+
+def cs_label(cs):
+    a, v = _find_apdl_attr(cs)
+    try:
+        nm = str(cs.Name)
+    except:
+        nm = "CS"
+    return nm + ("   [" + v + "]" if v else "")
+
+
+def find_cs_by_key(key):
+    """Snippet'teki KCN (APDL adi veya numara) -> CS nesnesi."""
+    key = str(key).strip()
+    if not key:
+        return None
+    for cs in all_user_cs():
+        a, v = _find_apdl_attr(cs)
+        if v and v.upper() == key.upper():
+            return cs
+    for cs in all_user_cs():
+        for at in ("CoordinateSystemID", "ID"):
+            try:
+                if int(getattr(cs, at)) == int(float(key)):
+                    return cs
+            except:
+                pass
+    return None
+
+
+# --- Cekirdek (saf geometri) ---------------------------------
+def _targets(pts, o, ex, ey, ez, ang):
+    """Her node'un (CS z ekseni etrafinda +ang dondurulmus) hedef konumu."""
+    c = math.cos(math.radians(ang))
+    s = math.sin(math.radians(ang))
+    out = {}
+    for nid, p in pts.items():
+        vx, vy, vz = p[0] - o[0], p[1] - o[1], p[2] - o[2]
+        x = vx*ex[0] + vy*ex[1] + vz*ex[2]
+        y = vx*ey[0] + vy*ey[1] + vz*ey[2]
+        z = vx*ez[0] + vy*ez[1] + vz*ez[2]
+        x2 = x*c - y*s
+        y2 = x*s + y*c
+        out[nid] = (o[0] + x2*ex[0] + y2*ey[0] + z*ez[0],
+                    o[1] + x2*ex[1] + y2*ey[1] + z*ez[1],
+                    o[2] + x2*ex[2] + y2*ey[2] + z*ez[2])
+    return out
+
+
+def match_nodes(pts, o, ex, ey, ez, ang, levels=TOL_LEVELS):
+    """
+    pts: {nid: (x,y,z)}. CPCYC mantigi: a + (0, ang, 0) ~ b ise (a,b) cift. Eslesen node'lar secimden duser,
+    tolerans buyutulur. Donus: pairs [(a,b,d)], unmatched set, conflict set, tgt
+    """
+    tgt = _targets(pts, o, ex, ey, ez, ang)
+    unused = set(pts.keys())
+    pairs = []
+    had_cand = set()
+    for tol in levels:
+        if len(unused) < 2:
+            break
+        inv = 1.0 / tol
+        grid = {}
+        for nid in unused:
+            p = pts[nid]
+            key = (int(math.floor(p[0] * inv)), int(math.floor(p[1] * inv)), int(math.floor(p[2] * inv)))
+            grid.setdefault(key, []).append(nid)
+        cands = []
+        for a in unused:
+            t = tgt[a]
+            kx, ky, kz = int(math.floor(t[0] * inv)), int(math.floor(t[1] * inv)), int(math.floor(t[2] * inv))
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        lst = grid.get((kx + dx, ky + dy, kz + dz))
+                        if not lst:
+                            continue
+                        for b in lst:
+                            if b == a:
+                                continue
+                            pb = pts[b]
+                            d = max(abs(pb[0] - t[0]), abs(pb[1] - t[1]), abs(pb[2] - t[2]))
+                            if d <= tol:
+                                cands.append((d, a, b))
+                                had_cand.add(a)
+        cands.sort()
+        used_now = set()
+        for d, a, b in cands:
+            if a in used_now or b in used_now:
+                continue
+            pairs.append((a, b, d))
+            used_now.add(a)
+            used_now.add(b)
+        unused -= used_now
+    conflict = had_cand & unused
+    return pairs, unused, conflict, tgt
+
+
+def nearest_miss(pts, tgt, sample=60):
+    """Esleme yoksa: hedef konuma en yakin node'a olan uzakliklarin medyani."""
+    ids = sorted(pts.keys())
+    step = max(1, len(ids) // sample)
+    ds = []
+    for a in ids[::step][:sample]:
+        t = tgt[a]
+        best = None
+        for b in ids:
+            if b == a:
+                continue
+            pb = pts[b]
+            d = max(abs(pb[0] - t[0]), abs(pb[1] - t[1]), abs(pb[2] - t[2]))
+            if best is None or d < best:
+                best = d
+        if best is not None:
+            ds.append(best)
+    if not ds:
+        return None
+    ds.sort()
+    return ds[len(ds) // 2]
+
+
+def node_spacing(pts, sample=80):
+    """Node araligi vekili: ornek node'larin en yakin komsuya uzakliginin medyani."""
+    ids = sorted(pts.keys())
+    if len(ids) < 2:
+        return None
+    step = max(1, len(ids) // sample)
+    ds = []
+    for a in ids[::step][:sample]:
+        pa = pts[a]
+        best = None
+        for b in ids:
+            if b == a:
+                continue
+            pb = pts[b]
+            d = math.sqrt((pa[0]-pb[0])**2 + (pa[1]-pb[1])**2 + (pa[2]-pb[2])**2)
+            if best is None or d < best:
+                best = d
+        if best is not None:
+            ds.append(best)
+    if not ds:
+        return None
+    ds.sort()
+    return ds[len(ds) // 2]
+
+
+def choose_scale(pts, org, ex, ey, ez, ang):
+    """Origin birimi node biriminden farkli olabilir: en cok esleme veren olcegi sec."""
+    if all(abs(c) < 1e-12 for c in org):
+        return 1.0
+    best_k, best_n = 1.0, -1
+    for k in (1.0, 1000.0, 0.001, 25.4, 1.0 / 25.4, 10.0, 0.1):
+        o = (org[0] * k, org[1] * k, org[2] * k)
+        pr, un, cf, tg = match_nodes(pts, o, ex, ey, ez, ang, (0.02,))
+        if len(pr) > best_n:
+            best_k, best_n = k, len(pr)
+        if len(un) == 0:
+            break
+    return best_k
+
+
+def run_check(pts, org, ex, ey, ez, ang_given):
+    """
+    pts: {nid: (x,y,z)}; ang_given: float veya None (otomatik).
+    Donus sozlugu: angle, angle_src, detected, scale, pairs, unmatched, conflict, max_d, min_d, miss, ok
+    """
+    res = {"n": len(pts)}
+    plist = sorted(pts.items())
+    det, info = angle_from_points(plist, org, ex, ey, ez)
+    res["detected"] = det
+    res["detect_err"] = None if det is not None else info
+    if ang_given is None:
+        if det is None:
+            res["error"] = "angle could not be detected: " + str(info)
+            return res
+        ang = det
+        res["angle_src"] = "auto"
+    else:
+        ang = ang_given
+        res["angle_src"] = "given"
+    res["angle"] = ang
+    if det is not None and isinstance(info, dict):
+        k = info["scale"]
+    else:
+        k = choose_scale(pts, org, ex, ey, ez, ang)
+    res["scale"] = k
+    o = (org[0] * k, org[1] * k, org[2] * k)
+    # Yapisal kontroller (eslesme, eksik node, gevsek cift) GERCEK aciyla yapilir:
+    # verilen aci yanlissa bile eksik node / sahte cift gorunur kalir.
+    pair_ang = ang
+    if det is not None and ang_given is not None and abs(det - ang) > ANGLE_TOL:
+        pair_ang = det
+    res["pair_angle"] = pair_ang
+    pairs, unused, conflict, tgt = match_nodes(pts, o, ex, ey, ez, pair_ang)
+    res["pairs"] = pairs
+    res["unmatched"] = sorted(unused)
+    res["conflict"] = sorted(conflict)
+    ds = [d for (a, b, d) in pairs]
+    res["max_d"] = max(ds) if ds else None
+    res["min_d"] = min(ds) if ds else None
+    res["miss"] = nearest_miss(pts, tgt) if not pairs else None
+    # MAPDL'nin gercekte kullanacagi (verilen) aci icin tolerans bilgisi
+    if pair_ang != ang:
+        pg, ug, cg, tg2 = match_nodes(pts, o, ex, ey, ez, ang)
+        dg = [d for (a, b, d) in pg]
+        res["max_d_given"] = max(dg) if dg else None
+        res["min_d_given"] = min(dg) if dg else None
+    else:
+        res["max_d_given"] = res["max_d"]
+        res["min_d_given"] = res["min_d"]
+    res["angle_ok"] = (det is None) or (abs(det - ang) <= ANGLE_TOL)
+    sp = node_spacing(pts)
+    res["spacing"] = sp
+    if sp:
+        thr = LOOSE_FRAC * sp
+        res["loose"] = sorted([pr for pr in pairs if pr[2] > thr], key=lambda e: -e[2])
+    else:
+        res["loose"] = []
+    res["ok"] = ((len(pairs) * 2 == len(pts)) and not unused and not conflict
+                 and res["angle_ok"] and not res["loose"])
+    return res
+
+# --- Rapor metni ----------------------------------------------
+def _tag(b):
+    return "OK  " if b else "FAIL"
+
+
+def command_text(label, ns, ns_count, cs_txt, res):
+    L = []
+    L.append("=== {} ===".format(label))
+    L.append("NS       : {}  ({} nodes)".format(ns, ns_count))
+    L.append("CS       : {}".format(cs_txt))
+    if "error" in res:
+        L.append("RESULT   : FAIL")
+        L.append("  " + res["error"])
+        return "\r\n".join(L)
+    src = "from snippet / manual" if res["angle_src"] == "given" else "auto-detected"
+    L.append("Angle    : {} deg  ({})".format(angle_str(res["angle"]), src))
+    if res["detected"] is not None:
+        diff = abs(res["detected"] - res["angle"])
+        if diff <= 0.001:
+            L.append("Detected : {} deg  (matches)".format(angle_str(res["detected"])))
+        else:
+            L.append("Detected : {} deg  <-- differs by {} deg".format(angle_str(res["detected"]), fnum(diff, ".4f")))
+    else:
+        L.append("Detected : n/a ({})".format(res["detect_err"]))
+    np_ = len(res["pairs"])
+    L.append("Pairs    : {}   (nodes matched {} of {})".format(np_, np_ * 2, res["n"]))
+    if abs(res.get("pair_angle", res["angle"]) - res["angle"]) > ANGLE_TOL:
+        L.append("           (pairs below are made with the detected angle {} deg)".format(angle_str(res["pair_angle"])))
+    L.append("")
+    c1 = (np_ * 2 == res["n"])
+    c2 = (len(res["unmatched"]) == 0)
+    c3 = (len(res["conflict"]) == 0)
+    L.append("[{}] 1) Pairs x 2 = nodes          {} x 2 = {}   (NS has {})".format(_tag(c1), np_, np_ * 2, res["n"]))
+    L.append("[{}] 2) Every node has a partner    {} unmatched".format(_tag(c2), len(res["unmatched"])))
+    L.append("[{}] 3) One partner per node        {} conflicting".format(_tag(c3), len(res["conflict"])))
+    c4 = res["angle_ok"]
+    if res["detected"] is None:
+        L.append("[n/a ] 4) Angle matches detected      (detection not possible)")
+    else:
+        L.append("[{}] 4) Angle matches detected      {} vs {}".format(
+            _tag(c4), angle_str(res["angle"]), angle_str(res["detected"])))
+    c5 = (len(res["loose"]) == 0)
+    if res.get("spacing"):
+        L.append("[{}] 5) Pairs coincide                {} loose  (d > {}% of node spacing {})".format(
+            _tag(c5), len(res["loose"]), fnum(LOOSE_FRAC * 100.0, ".0f"), fnum(res["spacing"], ".4g")))
+    else:
+        L.append("[n/a ] 5) Pairs coincide                (node spacing unknown)")
+    if res["max_d_given"] is not None:
+        big = res["max_d_given"] > EARLY_ABORT_TOL
+        L.append("[{}] Tolerance needed             max {}   (with the angle in the command; MAPDL loop limit 1.0){}".format(
+            "WARN" if big else "INFO", fnum(res["max_d_given"], ".5g"),
+            "  - large: some pairs do not coincide" if big else ""))
+    zero_abort = (res["min_d_given"] is None) or (res["min_d_given"] > EARLY_ABORT_TOL)
+    L.append("[INFO] Early abort (tol {})       {}".format(
+        EARLY_ABORT_TOL, "WOULD trigger (nothing couples)" if zero_abort else "would not trigger"))
+    L.append("")
+    L.append("RESULT   : " + ("PASS" if res["ok"] else "FAIL"))
+    if res["miss"] is not None:
+        L.append("  Nothing pairs up. Typical distance to the nearest node at the target position: {}".format(fnum(res["miss"], ".5g")))
+        if res["detected"] is not None and abs(res["detected"] - res["angle"]) > 0.001:
+            L.append("  Detected sector angle is {} deg - try that value.".format(angle_str(res["detected"])))
+    if res["detected"] is not None and not res["angle_ok"]:
+        L.append("  Angle in the command is wrong. Use the detected value: {} deg".format(angle_str(res["detected"])))
+    if res["loose"]:
+        L.append("  Loose pairs: usually a node whose real partner is missing from the NS.")
+        L.append("  Loose pairs (node-node, distance, first 5):")
+        for a, b, d in res["loose"][:5]:
+            L.append("    {} - {}   d = {}".format(a, b, fnum(d, ".5g")))
+    if res["unmatched"]:
+        L.append("  Unmatched node ids (first 10): {}".format(", ".join(str(v) for v in res["unmatched"][:10])))
+    if res["conflict"]:
+        L.append("  Conflicting node ids (first 10): {}".format(", ".join(str(v) for v in res["conflict"][:10])))
+    return "\r\n".join(L)
+
+
+def overlap_text(items):
+    """items: [(label, node_set)] -> metin"""
+    L = ["=== NODE OVERLAP BETWEEN COMMANDS ==="]
+    found = False
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            ov = items[i][1] & items[j][1]
+            if ov:
+                found = True
+                L.append("{}  &  {}:  {} node{}  (e.g. {})".format(
+                    items[i][0], items[j][0], len(ov), "" if len(ov) == 1 else "s",
+                    ", ".join(str(v) for v in sorted(ov)[:4])))
+    if not found:
+        L.append("No node is used by more than one command.")
+    return "\r\n".join(L), found
+
+
+def _pl(n, word):
+    return "{} {}{}".format(n, word, "" if n == 1 else "s")
+
+
+def _short_snip(nm):
+    nm = str(nm)
+    return nm[len("Cyclic Couple_"):] if nm.startswith("Cyclic Couple_") else nm
+
+
+def geo_eval(analysis, mesh, ns, cs_obj, ang_txt):
+    """Bir NS icin geometrik kontrol. Donus: (res, node_kumesi, mesaj). res None ise mesaj nedeni soyler."""
+    ids, note = get_ns_node_set(ns, analysis)
+    if not ids:
+        return None, None, "node set not available"
+    if cs_obj is None:
+        return None, set(ids), "coordinate system not found"
+    org, ex, ey, ez, err = cs_frame(cs_obj)
+    if err:
+        return None, set(ids), str(err)
+    pts = {}
+    for nid in ids:
+        try:
+            nd = mesh.NodeById(nid)
+            pts[nid] = (float(nd.X), float(nd.Y), float(nd.Z))
+        except:
+            pass
+    if len(pts) < 2:
+        return None, set(ids), "node coordinates could not be read"
+    ang = None
+    if ang_txt:
+        try:
+            ang = float(ang_txt)
+        except:
+            ang = None
+    res = run_check(pts, org, ex, ey, ez, ang)
+    return res, set(ids), ""
+
+
+def geo_issues(res):
+    """Add command oncesi kisa sorun listesi (bos liste = sorun yok)."""
+    if res is None or "error" in res:
+        return []
+    out = []
+    if res["detected"] is not None and not res["angle_ok"]:
+        out.append("angle {} vs detected {}".format(angle_str(res["angle"]), angle_str(res["detected"])))
+    if res["n"] % 2:
+        out.append("odd number of nodes ({})".format(res["n"]))
+    if res["unmatched"]:
+        out.append("{} without a partner".format(_pl(len(res["unmatched"]), "node")))
+    if res["conflict"]:
+        out.append("{} with more than one partner".format(_pl(len(res["conflict"]), "node")))
+    if res["loose"]:
+        out.append("{} {} coincide (missing node?)".format(
+            _pl(len(res["loose"]), "pair"), "does not" if len(res["loose"]) == 1 else "do not"))
+    if not out and not res["ok"]:
+        out.append("geometry does not match")
+    return out
+
+
+def _ids_short(ids, k=2):
+    ids = list(ids)
+    s_ = ", ".join(str(v) for v in ids[:k])
+    return s_ + (" ..." if len(ids) > k else "")
+
+
+def geo_checks(res):
+    """Sonuc ekrani karti icin [(etiket, durum, ayrinti)]"""
+    npr = len(res["pairs"])
+    n = res["n"]
+    un, cf, lo = res["unmatched"], res["conflict"], res["loose"]
+    chk = []
+    chk.append(("Pairs x 2 = nodes", npr * 2 == n, "{} x 2 = {}".format(npr, n)))
+    chk.append(("Every node has a partner", not un,
+                "{} unmatched".format(len(un)) + (": " + _ids_short(un) if un else "")))
+    chk.append(("One partner per node", not cf, "{} conflicting".format(len(cf))))
+    if res["detected"] is None:
+        chk.append(("Angle matches detected", None, "detection not possible"))
+    elif res["angle_src"] == "auto":
+        chk.append(("Angle matches detected", None, "not in command - detected {}".format(angle_str(res["detected"]))))
+    else:
+        chk.append(("Angle matches detected", res["angle_ok"],
+                    "{} vs {}".format(angle_str(res["angle"]), angle_str(res["detected"]))))
+    if res.get("spacing"):
+        det = "{} loose".format(len(lo))
+        if lo:
+            det += ": {}-{}".format(lo[0][0], lo[0][1])
+        chk.append(("Pairs coincide", not lo, det))
+    else:
+        chk.append(("Pairs coincide", None, "node spacing unknown"))
+    return chk
+
+
+def geo_check_existing(analysis):
+    """
+    Analizdeki suppress olmayan couple snippet'lerini solver CALISTIRMADAN kontrol eder.
+    Donus: (result, mesaj, suppress_sayisi). result None ise: mesaj '' -> couple snippet yok, aksi hata metni.
+    result ReportForm ile uyumludur.
+    """
+    active, n_supp = scan_existing_couples(analysis)
+    if not active:
+        return None, "", n_supp
+    mesh = _get_mesh(analysis)
+    if mesh is None:
+        return None, "Mesh data is not available for this analysis.", n_supp
+    items, blocks, ov_items, oks, warns = [], [], [], [], []
+    for info in active:
+        snip = info["name"]
+        if not info["ns"]:
+            items.append({"snippet": _short_snip(snip), "ns": "", "angle": info["angle"],
+                          "status": "UNKNOWN", "d": None, "zero": False})
+            warns.append("{}: CPCYC found but no CMSEL - not checked".format(_short_snip(snip)))
+            continue
+        cs_obj = find_cs_by_key(info["kcn"])
+        cs_txt = cs_label(cs_obj) if cs_obj is not None else "'{}' (not found)".format(info["kcn"])
+        for ns in info["ns"]:
+            res, ids, msg = geo_eval(analysis, mesh, ns, cs_obj, info["angle"])
+            it = {"snippet": _short_snip(snip), "ns": ns, "angle": info["angle"], "zero": False}
+            if res is None or "error" in res:
+                why = msg if res is None else str(res["error"])
+                it["status"] = "FAIL"
+                it["d"] = {"msg": why}
+                oks.append(False)
+                blocks.append("=== {} ===\r\nNS       : {}\r\nRESULT   : FAIL\r\n  {}".format(snip, ns, why))
+            else:
+                ok = bool(res["ok"])
+                it["status"] = "PASS" if ok else "FAIL"
+                it["d"] = {"lines": len(res["pairs"]), "total": res["n"], "ok": ok, "checks": geo_checks(res)}
+                oks.append(ok)
+                blocks.append(command_text(snip, ns, len(ids), cs_txt, res))
+            if ids:
+                lab = _short_snip(snip) if len(info["ns"]) == 1 else "{}/{}".format(_short_snip(snip), ns)
+                ov_items.append((lab, ids))
+            items.append(it)
+    # node cakismasi (sadece uyari)
+    pairs_ov = []
+    for i in range(len(ov_items)):
+        for j in range(i + 1, len(ov_items)):
+            ov = ov_items[i][1] & ov_items[j][1]
+            if ov:
+                pairs_ov.append((ov_items[i][0], ov_items[j][0], len(ov)))
+    for a_, b_, n_ in pairs_ov[:3]:
+        warns.append("{} and {}: {} shared".format(a_, b_, _pl(n_, "node")))
+    if len(pairs_ov) > 3:
+        warns.append("...and {} more overlapping pairs".format(len(pairs_ov) - 3))
+    sep = "\r\n\r\n" + "-" * 70 + "\r\n\r\n"
+    body = sep.join(blocks)
+    if len(ov_items) > 1:
+        ot, found = overlap_text(ov_items)
+        body += sep + ot
+    body += "\r\n\r\nGeometric estimate (no solver run). Tolerance / coordinates are in model length units."
+    result = {"ok": all(oks) if oks else True, "warnings": warns, "existing": items,
+              "sections": [], "notes": [], "body_text": body}
+    return result, "", n_supp
+
+
+def find_out_file(analysis):
+    cands = []
+    for obj in (analysis, getattr(analysis, "Solution", None)):
+        if obj is None:
+            continue
+        try:
+            cands.append(str(obj.WorkingDir))
+        except:
+            pass
+    for wd in cands:
+        p = os.path.join(wd, "solve.out")
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def read_lines(path):
+    """Cozum calisirken bile okunabilsin diye FileShare.ReadWrite ile ac."""
+    fs = FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+    sr = StreamReader(fs)
+    lines = []
+    try:
+        line = sr.ReadLine()
+        while line is not None:
+            lines.append(line)
+            line = sr.ReadLine()
+    finally:
+        sr.Close()
+        fs.Close()
+    return lines
+
+
+STOP_SNIPPET_NAME = "Cyclic Couple_VERIFY_STOP (temporary)"
+STOP_MARKER = "CYCCOUPLE_STOP_MARKER"
+
+
+def tail_text(path, nbytes=65536):
+    """Dosyanin son nbytes'ini (paylasimli okuma ile) dondurur."""
+    fs = FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+    try:
+        n = fs.Length
+        fs.Seek(max(0, n - nbytes), SeekOrigin.Begin)
+        sr = StreamReader(fs)
+        return sr.ReadToEnd()
+    finally:
+        fs.Close()
+
+
+def _stub_text(d):
+    return "=== NS: {} ===\nNOT COUPLED: {}\n".format(d["name"], d.get("stub", ""))
+
+
+def build_report(path, analysis, expected_list=None, existing=None, zero_ns=None):
+    """
+    solve.out'u okuyup sonuc sozlugu dondurur: (result, None) veya (None, hata).
+    existing: onceden analizde duran aktif couple snippet'leri (scan_existing_couples).
+    result = {ok, sections (bu calismada eklenenler), existing:[...], warnings:[...], notes, path, mtime, body_text}
+    """
+    try:
+        lines = read_lines(path)
+    except Exception as ex:
+        return None, "Could not read file:\n" + str(ex)
+
+    sections = parse_out_lines(lines)
+    existing = list(existing or [])
+    if not sections and not existing:
+        return None, "No couple (CPCYC) output found in:\n" + path
+
+    try:
+        mtime = str(File.GetLastWriteTime(path))
+    except:
+        mtime = "?"
+    try:
+        reached_stop = STOP_MARKER in tail_text(path)
+    except:
+        reached_stop = False
+
+    notes = []
+    if not reached_stop:
+        notes.append("Stop marker not found - the solver may not have finished the couple commands.")
+
+    expected_list = list(expected_list or [])
+    zero_ns = list(zero_ns or [])
+    umap = dict((e.upper(), e) for e in expected_list)
+    analyzed = []
+    for idx, sec in enumerate(sections):
+        nm = sec["name"]
+        if nm.upper() in umap:
+            sec["name"] = umap[nm.upper()]
+        elif nm == "(unknown)" and not existing and len(sections) == len(expected_list):
+            sec["name"] = expected_list[idx]          # bolumler snippet ekleme sirasiyla gelir
+        ns_nodes, note = get_ns_node_set(sec["name"], analysis)
+        analyzed.append(analyze_section(sec, ns_nodes, note))
+
+    # --- Mevcut snippet'lerin sonuclari (NS adi + sira ile eslestirilir) ---
+    taken = [False] * len(analyzed)
+    ex_items = []
+    for e in existing:
+        for ns in (e["ns"] or [None]):
+            item = {"snippet": e["name"], "ns": ns, "angle": e.get("angle", ""), "d": None}
+            if ns is None:
+                item["status"] = "UNKNOWN"
+            else:
+                for i, d in enumerate(analyzed):
+                    if (not taken[i]) and d["name"].upper() == ns.upper():
+                        taken[i] = True
+                        item["d"] = d
+                        break
+                if item["d"] is None:
+                    item["status"] = "NOT COUPLED"
+                    item["zero"] = ns.upper() in [z.upper() for z in zero_ns]
+                else:
+                    item["status"] = "PASS" if item["d"]["ok"] else "FAIL"
+            ex_items.append(item)
+
+    # --- Bu calismada eklenenler (+ kalan taninmayan bolumler) ---
+    exp_up = set(x.upper() for x in expected_list)
+    ours_by = {}
+    for i, d in enumerate(analyzed):
+        if taken[i]:
+            continue
+        if d["name"].upper() in exp_up:
+            ours_by.setdefault(d["name"].upper(), []).append(d)
+        else:
+            ex_items.append({"snippet": "(unidentified)", "ns": d["name"], "angle": "", "d": d,
+                             "status": "PASS" if d["ok"] else "FAIL"})
+    zero_up = set(z.upper() for z in zero_ns)
+    ours = []
+    for ns in expected_list:
+        lst = ours_by.pop(ns.upper(), None)
+        if lst:
+            ours.extend(lst)
+        else:
+            if ns.upper() in zero_up:
+                msg = "No node was coupled (run stopped early at tolerance {})".format(0.001 * ZERO_CHECK_ITER)
+            else:
+                msg = "No couple output found for this name selection"
+            ours.append({"name": ns, "ok": False, "lines": 0, "total": 0, "checks": [],
+                         "stub": msg, "used": set()})
+
+    # --- Uyarilar (kisa) ---
+    def short(nm):
+        nm = str(nm)
+        return nm[len("Cyclic Couple_"):] if nm.startswith("Cyclic Couple_") else nm
+
+    warns = []
+    ns_use = {}
+    for ns in expected_list:
+        ns_use.setdefault(ns.upper(), [ns, []])[1].append("new")
+    for it in ex_items:
+        if it["ns"]:
+            ns_use.setdefault(it["ns"].upper(), [it["ns"], []])[1].append(short(it["snippet"]))
+    same_ns = []
+    for k in sorted(ns_use.keys()):
+        disp, who = ns_use[k]
+        if len(who) > 1:
+            same_ns.append("'{}' is used by {} couple commands.".format(disp, len(who)))
+    for it in ex_items:
+        if it["status"] == "UNKNOWN":
+            warns.append("'{}' has no CMSEL - result not matched.".format(short(it["snippet"])))
+
+    def lab_of(snip, ns):
+        sn = short(snip)
+        return sn if (ns is None or sn.upper() == str(ns).upper()) else "{} ({})".format(sn, ns)
+
+    labels = []
+    for d in ours:
+        labels.append((d["name"], d.get("used") or set()))
+    for it in ex_items:
+        if it["d"] is not None:
+            labels.append((lab_of(it["snippet"], it["d"]["name"]), it["d"].get("used") or set()))
+    node_map = {}
+    for li, (lab, used) in enumerate(labels):
+        for n in used:
+            node_map.setdefault(n, []).append(li)
+    pair_cnt, pair_ex = {}, {}
+    for n, lst in node_map.items():
+        if len(lst) > 1:
+            for x in range(len(lst)):
+                for y in range(x + 1, len(lst)):
+                    k = (lst[x], lst[y])
+                    pair_cnt[k] = pair_cnt.get(k, 0) + 1
+                    ex_ = pair_ex.setdefault(k, [])
+                    if len(ex_) < 3:
+                        ex_.append(n)
+    top = sorted(pair_cnt.items(), key=lambda kv: -kv[1])
+    for (x, y), c in top[:3]:
+        warns.append("{} node{} coupled twice: {} and {} (e.g. {}).".format(
+            c, "" if c == 1 else "s", labels[x][0], labels[y][0],
+            ", ".join(str(v) for v in sorted(pair_ex[(x, y)]))))
+    if len(top) > 3:
+        warns.append("...and {} more overlapping pair{}.".format(len(top) - 3, "" if len(top) == 4 else "s"))
+    if not top:
+        warns.extend(same_ns)      # cakisma yoksa ama ayni NS birden fazla komutta: sonuc eslestirmesi belirsiz olabilir
+
+    fails = any(not d["ok"] for d in ours) or any(it["status"] in ("FAIL", "NOT COUPLED") for it in ex_items)
+    all_ok = not fails
+
+    body = []
+    for d in ours:
+        body.append(_stub_text(d) if d.get("stub") else section_text(d))
+        body.append("")
+        body.append("-" * 60)
+        body.append("")
+    if ex_items:
+        body.append("EXISTING COUPLE COMMANDS")
+        body.append("")
+        for it in ex_items:
+            body.append("Snippet: {}   NS: {}   Angle: {}   ->  {}".format(
+                it["snippet"], it["ns"] or "?", it["angle"] or "?", it["status"]))
+            if it["d"] is not None:
+                body.append(section_text(it["d"]))
+            body.append("")
+            body.append("-" * 60)
+            body.append("")
+    body.append("OVERALL: " + ("ALL PASS" if all_ok else "CHECK FAILED"))
+    for w in warns:
+        body.append("WARNING: " + w)
+    for n in notes:
+        body.append("NOTE: " + n)
+    return {"ok": all_ok, "sections": ours, "existing": ex_items, "warnings": warns, "notes": notes,
+            "zero_ns": zero_ns, "path": path, "mtime": mtime, "body_text": "\n".join(body)}, None
+
+
+STOPPED_MSG = "Stopped by user."
+ZERO_MSG = "No nodes were coupled."
+# APDL dongusu bu turdan sonra (tolerans 0.001*tur) hic node couple olmamissa kendiliginden biter
+ZERO_CHECK_ITER = 20
+_RX_ZMARK = re.compile(r"CYCCOUPLE_ZERO_ABORT:([^\r\n]*)", re.I)
+_RX_PROC_NAME = re.compile(r"^(ansys\d*|mapdl\w*)\.exe$", re.I)
+
+
+def list_solver_procs(since=None):
+    """Calisan MAPDL sureclerini [(pid, komut_satiri)] dondurur (WMI yoksa None)."""
+    try:
+        clr.AddReference("System.Management")
+        from System.Management import ManagementObjectSearcher
+        from System.Diagnostics import Process
+    except:
+        return None
+    out = []
+    try:
+        q = ManagementObjectSearcher("SELECT ProcessId, Name, CommandLine FROM Win32_Process")
+        for mo in q.Get():
+            try:
+                if not _RX_PROC_NAME.match(str(mo["Name"])):
+                    continue
+                pid = int(mo["ProcessId"])
+                cmd = mo["CommandLine"]
+                cmd = str(cmd) if cmd is not None else ""
+                if since is not None:
+                    try:
+                        if Process.GetProcessById(pid).StartTime < since.AddSeconds(-5):
+                            continue
+                    except:
+                        continue
+                out.append((pid, cmd))
+            except:
+                pass
+    except:
+        return None
+    return out
+
+
+def kill_solver(keys, since=None):
+    """
+    MAPDL surecini sonlandirir. Once WMI gerektirmeyen yol: adi ANSYS251 / mapdl... tipinde olan ve
+    'since'ten (5 sn pay) sonra baslamis surecler. Bulunamazsa WMI ile komut satirinda 'keys'
+    klasorlerinden birini tasiyanlar. Donus: oldurulen sayi (hicbir yol calismazsa -1).
+    """
+    killed = 0
+    try:
+        from System.Diagnostics import Process
+    except:
+        return -1
+    try:
+        for pr in Process.GetProcesses():
+            try:
+                if not _RX_PROC_NAME.match(pr.ProcessName + ".exe"):
+                    continue
+                if since is not None and pr.StartTime < since.AddSeconds(-5):
+                    continue
+                pr.Kill()
+                killed += 1
+            except:
+                pass
+    except:
+        pass
+    if killed:
+        return killed
+
+    procs = list_solver_procs(since)
+    if procs is None:
+        return -1
+    ks = [str(k).lower().replace("/", "\\").rstrip("\\") for k in keys if k]
+    for pid, cmd in procs:
+        c = cmd.lower().replace("/", "\\")
+        if (not ks) or any(k in c for k in ks):
+            try:
+                Process.GetProcessById(pid).Kill()
+                killed += 1
+            except:
+                pass
+    return killed
+
+
+# ------------------------------------------------------------
+# Processing ekrani (ayri thread: solve UI thread'i bloklasa da animasyon / Stop calisir)
+# ------------------------------------------------------------
+class _ProcForm(Form):
+    def __init__(self, owner):
+        self._owner = owner
+        self._start = DateTime.Now
+        self._n = 0
+        self.Text = "Cyclic Couple Setup"
+        self.FormBorderStyle = FormBorderStyle.FixedDialog
+        self.StartPosition = FormStartPosition.CenterScreen
+        self.ControlBox = True
+        self.MinimizeBox = True
+        self.MaximizeBox = False
+        self.ShowInTaskbar = True
+        self.BackColor = Color.White
+        self.ClientSize = Size(400, 176)
+        self.FormClosing += self._on_closing
+
+        bar = Panel()
+        bar.BackColor = Color.SteelBlue
+        bar.Location = Point(0, 0)
+        bar.Size = Size(400, 6)
+        self.Controls.Add(bar)
+
+        t = Label()
+        t.Text = "Cyclic Couple Setup"
+        t.Font = Font("Segoe UI", 13, FontStyle.Bold)
+        t.ForeColor = Color.FromArgb(40, 40, 40)
+        t.Location = Point(24, 20)
+        t.Size = Size(352, 28)
+        self.Controls.Add(t)
+
+        self.lbl_phase = Label()
+        self.lbl_phase.Text = "Starting..."
+        self.lbl_phase.Font = Font("Segoe UI", 9.5, FontStyle.Regular)
+        self.lbl_phase.ForeColor = Color.FromArgb(70, 70, 70)
+        self.lbl_phase.Location = Point(26, 56)
+        self.lbl_phase.Size = Size(350, 22)
+        self.Controls.Add(self.lbl_phase)
+
+        pb = ProgressBar()
+        pb.Style = ProgressBarStyle.Marquee
+        pb.MarqueeAnimationSpeed = 28
+        pb.Location = Point(26, 86)
+        pb.Size = Size(348, 10)
+        self.Controls.Add(pb)
+
+        self.lbl_time = Label()
+        self.lbl_time.Text = "0 sec"
+        self.lbl_time.Font = Font("Segoe UI", 8.5, FontStyle.Regular)
+        self.lbl_time.ForeColor = Color.Gray
+        self.lbl_time.Location = Point(26, 134)
+        self.lbl_time.Size = Size(240, 20)
+        self.Controls.Add(self.lbl_time)
+
+        self.btn_stop = Button()
+        self.btn_stop.Text = "Stop"
+        self.btn_stop.Font = FONT_BOLD
+        self.btn_stop.Location = Point(274, 124)
+        self.btn_stop.Size = Size(100, 32)
+        self.btn_stop.BackColor = Color.FromArgb(198, 52, 52)
+        self.btn_stop.ForeColor = Color.White
+        self.btn_stop.FlatStyle = FlatStyle.Flat
+        self.btn_stop.FlatAppearance.BorderSize = 0
+        self.btn_stop.Click += self._on_stop
+        self.btn_stop.Visible = bool(self._owner.show_stop)
+        self.Controls.Add(self.btn_stop)
+
+        self._timer = Timer()
+        self._timer.Interval = 300
+        self._timer.Tick += self._tick
+        self._timer.Start()
+
+    def _on_closing(self, sender, e):
+        # Pencere sadece program tarafindan kapanir (X ile solve'u bozmasin); simge durumuna kucultulebilir
+        if not self._owner.allow_close:
+            e.Cancel = True
+
+    def bring_front(self):
+        """Pencereyi en one getir (kalici TopMost degil: baska pencere acilirsa onun arkasinda kalir)."""
+        try:
+            if self.WindowState == FormWindowState.Minimized:
+                return
+            self.TopMost = True
+            self.TopMost = False
+            self.Activate()
+        except:
+            pass
+
+    def _on_stop(self, sender, e):
+        self.btn_stop.Enabled = False
+        self.btn_stop.Text = "Stopping..."
+        self._owner.request_stop()
+
+    def _tick(self, sender, e):
+        try:
+            self._n += 1
+            if self._owner.front_request:
+                self._owner.front_request = False
+                self.bring_front()
+            self.lbl_phase.Text = self._owner.phase
+            self.lbl_time.Text = fmt_duration(int((DateTime.Now - self._start).TotalSeconds))
+            # Stop istendi ama solver sureci henuz yoktuysa (ya da yeni baslatildiysa) tekrar dene
+            if self._owner.stop_requested and self._owner.solving and self._n % 5 == 0:
+                self._owner.try_kill()
+        except:
+            pass
+
+
+class ProcessingScreen(object):
+    """'Processing' penceresi (cerceveli, simge durumuna kucultulebilir, Stop butonlu).
+    Ayri bir STA thread'de kendi mesaj dongusuyle calisir. show_stop=False: Stop butonu gizlenir."""
+
+    def __init__(self, show_stop=True):
+        self.show_stop = show_stop
+        self.phase = "Starting..."
+        self.form = None
+        self.stop_requested = False
+        self.solving = False
+        self.allow_close = False
+        self.wd = ""
+        self.killed = 0
+        self._fallback = None
+        self.front_request = False
+        self.zero_ns = []
+        self.solve_start = DateTime.Now
+        self._ready = ManualResetEvent(False)
+        try:
+            self._t = Thread(ThreadStart(self._run))
+            self._t.SetApartmentState(ApartmentState.STA)
+            self._t.IsBackground = True
+            self._t.Start()
+            self._ready.WaitOne(3000)
+        except:
+            self.form = None
+        if self.form is None:
+            self._make_fallback()
+
+    def _run(self):
+        try:
+            f = _ProcForm(self)
+            self.form = f
+            f.Shown += self._on_shown
+            Application.Run(f)
+        except:
+            self.form = None
+        finally:
+            self._ready.Set()
+
+    def _on_shown(self, sender, e):
+        try:
+            self.form.bring_front()
+        except:
+            pass
+        self._ready.Set()
+
+    def _make_fallback(self):
+        try:
+            f = Form()
+            f.Text = "Cyclic Couple Setup"
+            f.FormBorderStyle = FormBorderStyle.FixedDialog
+            f.ControlBox = False
+            f.StartPosition = FormStartPosition.CenterScreen
+            f.ClientSize = Size(380, 70)
+            lb = Label()
+            lb.Font = FONT_NORMAL
+            lb.Location = Point(16, 16)
+            lb.Size = Size(350, 40)
+            f.Controls.Add(lb)
+            self._fallback = (f, lb)
+            f.Show()
+            Application.DoEvents()
+        except:
+            self._fallback = None
+
+    def set_phase(self, text):
+        if not self.stop_requested:
+            self.phase = text
+        if text.startswith("Solver running"):
+            self.front_request = True          # Mechanical'in solve penceresi onunu kapatmasin
+        if self._fallback is not None:
+            try:
+                self._fallback[1].Text = text
+                Application.DoEvents()
+            except:
+                pass
+
+    def request_stop(self):
+        self.stop_requested = True
+        self.phase = "Stopping the solver..."
+        if self.solving:
+            self.try_kill()
+
+    def prepare_baseline(self, wd):
+        """Solve'dan once eski solve.out'u sil: yeni calismanin ciktisi karismasin."""
+        try:
+            p = os.path.join(wd, "solve.out")
+            if os.path.isfile(p):
+                File.Delete(p)
+        except:
+            pass
+
+    def try_kill(self):
+        n = kill_solver([self.wd], self.solve_start)
+        if n > 0:
+            self.killed += n
+
+    def close(self):
+        self.allow_close = True
+        f = self.form
+        if f is not None:
+            try:
+                f.BeginInvoke(MethodInvoker(f.Close))
+            except:
+                pass
+            try:
+                self._t.Join(2000)
+            except:
+                pass
+        if self._fallback is not None:
+            try:
+                self._fallback[0].Close()
+            except:
+                pass
+
+
+def solver_tail(wd, n=14):
+    """Solver klasorundeki solve.out'un son satirlari (hata teshisi icin)."""
+    try:
+        p = os.path.join(wd, "solve.out")
+        if not os.path.isfile(p):
+            return "(solve.out not found in " + wd + ")"
+        txt = tail_text(p, 20000)
+        ls = [l.strip()[:110] for l in txt.splitlines() if l.strip()][-n:]
+        return "solve.out - last lines:\n  " + "\n  ".join(ls)
+    except Exception as ex:
+        return "(could not read the solver output: " + str(ex) + ")"
+
+
+def auto_verify(analysis, expected_list, screen, existing=None):
+    """
+    Gecici bir '/EXIT' snippet'i ekler ve analizi calistirir (Solution.Solve(True)).
+    Couple komutlarindan hemen sonra solver kendiliginden kapanir; Mechanical bunu
+    hata olarak bildirir (normal). Ardindan gecici snippet silinir ve solve.out
+    dogrulanir.   Donus: (result, hata_metni)
+    """
+    sol = analysis.Solution
+
+    # Yarim kalmis bir onceki calismadan kalan gecici snippet'leri temizle
+    # (basibos bir /EXIT snippet'i gercek solve'lari bitirir!)
+    try:
+        for ch in list(analysis.Children):
+            try:
+                if "CommandSnippet" in ch.GetType().ToString() and ch.Name == STOP_SNIPPET_NAME:
+                    ch.Delete()
+            except:
+                pass
+    except:
+        pass
+
+    stop_cmd = None
+    solve_msg = ""
+    wd = ""
+    start = DateTime.Now
+    try:
+        screen.set_phase("Preparing temporary stop command...")
+        stop_cmd = analysis.AddCommandSnippet()
+        stop_cmd.Name = STOP_SNIPPET_NAME
+        stop_cmd.Input = ("! Cyclic Couple Setup - TEMPORARY command (removed automatically)\n"
+                          "/COM," + STOP_MARKER + "\n"
+                          "/EXIT,NOSAVE\n")
+        if SequenceSelectionType is not None:
+            try:
+                stop_cmd.StepSelectionMode = SequenceSelectionType.ByNumber
+                stop_cmd.StepNumber = 1
+            except:
+                pass
+
+        try:
+            wd = str(analysis.WorkingDir)
+        except:
+            wd = ""
+
+        start = DateTime.Now
+        if not screen.stop_requested:
+            screen.set_phase("Solver running - creating couples...")
+            screen.wd = wd
+            screen.prepare_baseline(wd)
+            screen.solve_start = DateTime.Now
+            screen.solving = True
+            try:
+                sol.Solve(True)      # bloklar; /EXIT solver'i bitirir (hata olarak bildirilir)
+            except Exception as ex:
+                solve_msg = str(ex)
+            screen.solving = False
+    finally:
+        screen.solving = False
+        screen.set_phase("Cleaning up...")
+        # Gecici snippet MUTLAKA silinmeli (gercek solve'u bozmasin)
+        if stop_cmd is not None:
+            try:
+                stop_cmd.Delete()
+            except:
+                try:
+                    stop_cmd.Suppressed = True
+                    MessageBox.Show(
+                        "The temporary snippet '" + STOP_SNIPPET_NAME + "' could not be deleted.\n"
+                        "It was suppressed instead - please delete it manually.",
+                        "Cleanup", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                except:
+                    MessageBox.Show(
+                        "The temporary snippet '" + STOP_SNIPPET_NAME + "' could not be removed.\n"
+                        "Please delete it manually before the real solve!",
+                        "Cleanup", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+
+    if screen.stop_requested:
+        return None, STOPPED_MSG
+
+    screen.set_phase("Reading solver output...")
+    path = os.path.join(wd, "solve.out") if wd else None
+    fresh = False
+    if path and os.path.isfile(path):
+        try:
+            fresh = File.GetLastWriteTime(path) >= start
+        except:
+            fresh = False
+    if not fresh:
+        msg = "solve.out was not written by this run."
+        if solve_msg:
+            msg += "\nSolve reported: " + solve_msg
+        if wd:
+            msg += "\n\n" + solver_tail(wd)
+        return None, msg
+
+    # APDL dongusu "hic couple olusmadi" diye erken bitirildiyse isaretci out dosyasindadir
+    zn = []
+    try:
+        for m in _RX_ZMARK.findall(tail_text(path, 4000000)):
+            m = m.strip()
+            if m and m.upper() not in [z.upper() for z in zn]:
+                zn.append(m)
+    except:
+        pass
+    if zn:
+        screen.zero_ns = zn
+
+    result, err = build_report(path, analysis, expected_list, existing, zn)
+    if result is None and zn:
+        return None, ZERO_MSG
+    if result is None and solve_msg:
+        err += "\n\nSolve reported: " + solve_msg + "\n\n" + solver_tail(wd)
+    return result, err
+
+
+def fmt_duration(elapsed_sec):
+    if elapsed_sec < 60:
+        return "{} sec".format(elapsed_sec)
+    return "{} min {} sec".format(elapsed_sec // 60, elapsed_sec % 60)
+
+
+def show_report(title, text):
+    f = Form()
+    f.Text = title
+    f.StartPosition = FormStartPosition.CenterScreen
+    f.Size = Size(760, 580)
+    tb = TextBox()
+    tb.Multiline = True
+    tb.ReadOnly = True
+    tb.ScrollBars = ScrollBars.Both
+    tb.WordWrap = False
+    tb.Font = Font("Consolas", 9, FontStyle.Regular)
+    tb.Dock = DockStyle.Fill
+    tb.Text = text.replace("\n", "\r\n")
+    f.Controls.Add(tb)
+    tb.SelectionStart = 0
+    tb.SelectionLength = 0
+    f.ShowDialog()
+
+
+GREEN = Color.FromArgb(34, 139, 84)
+RED   = Color.FromArgb(198, 52, 52)
+AMBER = Color.FromArgb(200, 130, 10)
+GREY  = Color.FromArgb(120, 120, 120)
+INK   = Color.FromArgb(40, 40, 40)
+CARD  = Color.FromArgb(246, 248, 250)
+
+
+def _lbl(parent, text, x, y, w, h, font=None, color=None, align=None):
+    lb = Label()
+    lb.Text = text
+    lb.Font = font or FONT_NORMAL
+    lb.ForeColor = color or INK
+    lb.Location = Point(x, y)
+    lb.Size = Size(w, h)
+    lb.BackColor = Color.Transparent
+    if align is not None:
+        lb.TextAlign = align
+    parent.Controls.Add(lb)
+    return lb
+
+
+class ReportForm(Form):
+    """Sade sonuc ekrani: ust seritte PASS/WARNING/FAIL, bilgi satirlari, komut basina kucuk kart, uyarilar."""
+
+    def __init__(self, result, duration, info_rows, full_text):
+        W = 540
+        ok = result["ok"]
+        warns = result.get("warnings") or []
+        existing = result.get("existing") or []
+        self._full_text = full_text
+        self.Text = "Cyclic Couple Setup"
+        self.FormBorderStyle = FormBorderStyle.FixedDialog
+        self.StartPosition = FormStartPosition.CenterScreen
+        self.MaximizeBox = False
+        self.MinimizeBox = False
+        self.BackColor = Color.White
+        self.AutoScroll = True
+
+        if not ok:
+            state, bcol, head = "FAIL", RED, "Some checks failed"
+        elif warns:
+            state, bcol, head = "WARNING", AMBER, "Couples verified - review the warnings"
+        else:
+            state, bcol, head = "PASS", GREEN, "All couples verified"
+
+        # --- Ust serit ---
+        banner = Panel()
+        banner.BackColor = bcol
+        banner.Location = Point(0, 0)
+        banner.Size = Size(W, 78)
+        self.Controls.Add(banner)
+        _lbl(banner, state, 22, 8, 260, 40, Font("Segoe UI", 22, FontStyle.Bold), Color.White)
+        n = len(result["sections"])
+        sub = head
+        if n:
+            sub += u"   \u00b7   {} new".format(n)
+        if existing:
+            sub += u"   \u00b7   {} existing".format(len(existing))
+        sub += u"   \u00b7   " + duration
+        _lbl(banner, sub, 24, 50, W - 40, 20, Font("Segoe UI", 9, FontStyle.Regular), Color.White)
+
+        Y = 94
+        # --- Bilgi satirlari ---
+        for k, v in info_rows:
+            _lbl(self, k, 24, Y, 120, 20, FONT_NORMAL, GREY)
+            _lbl(self, v, 150, Y, W - 175, 20, FONT_BOLD, INK)
+            Y += 22
+        Y += 6
+
+        # --- Bu calismada eklenen komutlar ---
+        if existing and result["sections"]:
+            _lbl(self, "Added now", 24, Y, W - 48, 20, FONT_BOLD, GREY)
+            Y += 24
+        for d in result["sections"]:
+            if d.get("stub"):
+                sub_ = d["stub"]
+            else:
+                sub_ = u"{} couples   \u00b7   {} nodes".format(d["lines"], d["total"])
+                if d.get("angle_txt"):
+                    sub_ += u"   \u00b7   {}\u00b0".format(d["angle_txt"])
+            Y = self._card(Y, W, d["name"], sub_, d)
+
+        # --- Onceden var olan couple komutlari ---
+        if existing:
+            _lbl(self, "Existing couple commands (suppressed ones are skipped)", 24, Y, W - 48, 20, FONT_BOLD, GREY)
+            Y += 24
+            for it in existing:
+                d = it["d"]
+                st = it["status"]
+                head_ = u"NS {}".format(it["ns"] or "?")
+                if it["angle"]:
+                    head_ += u"   \u00b7   {}\u00b0".format(it["angle"])
+                if d is not None and d.get("msg"):
+                    Y = self._card(Y, W, it["snippet"], head_ + u"   \u00b7   " + d["msg"],
+                                   {"checks": [], "stub": "x", "ok": False}, st, RED)
+                elif d is not None:
+                    sub_ = head_ + u"   \u00b7   {} couples   \u00b7   {} nodes".format(d["lines"], d["total"])
+                    Y = self._card(Y, W, it["snippet"], sub_, d, st, GREEN if st == "PASS" else RED)
+                elif st == "UNKNOWN":
+                    Y = self._card(Y, W, it["snippet"],
+                                   "No CMSEL found - result could not be matched",
+                                   {"checks": [], "stub": "x", "ok": False}, "UNKNOWN", AMBER)
+                else:
+                    why_ = ("no node coupled (run stopped early at tolerance {})".format(0.001 * ZERO_CHECK_ITER)
+                             if it.get("zero") else "no couple found in solve.out")
+                    Y = self._card(Y, W, it["snippet"], head_ + u"   \u00b7   " + why_,
+                                   {"checks": [], "stub": "x", "ok": False}, "NOT COUPLED", RED)
+
+        # --- Uyarilar ---
+        if warns:
+            _lbl(self, "Warnings", 24, Y, W - 48, 20, FONT_BOLD, AMBER)
+            Y += 24
+            for w_ in warns:
+                nl = 0
+                for ln_ in w_.split("\n"):
+                    nl += max(1, int(math.ceil(len(ln_) / 58.0)))
+                h_ = 18 * nl + 6
+                _lbl(self, u"\u26a0 " + w_, 24, Y, W - 48, h_, FONT_NORMAL, AMBER)
+                Y += h_ + 6
+
+        for note in result.get("notes", []):
+            _lbl(self, u"\u26a0 " + note, 24, Y, W - 48, 34, FONT_NORMAL, AMBER)
+            Y += 38
+
+        Y += 6
+        # --- Butonlar ---
+        b_ok = Button()
+        b_ok.Text = "Close"
+        b_ok.Font = FONT_BOLD
+        b_ok.Location = Point(W - 110 - 24, Y)
+        b_ok.Size = Size(110, 32)
+        b_ok.BackColor = bcol
+        b_ok.ForeColor = Color.White
+        b_ok.FlatStyle = FlatStyle.Flat
+        b_ok.FlatAppearance.BorderSize = 0
+        b_ok.Click += self._on_close
+        self.Controls.Add(b_ok)
+        self.AcceptButton = b_ok
+        if self._full_text:
+            b_cp = Button()
+            b_cp.Text = "Copy details"
+            b_cp.Font = FONT_NORMAL
+            b_cp.Location = Point(W - 110 - 24 - 124, Y)
+            b_cp.Size = Size(116, 32)
+            b_cp.Click += self._on_copy
+            self.Controls.Add(b_cp)
+        Y += 52
+
+        self.ClientSize = Size(W, min(Y, 700))
+
+    def _card(self, Y, W, title, sub_, d, status=None, col=None):
+        """Bir couple komutu icin kart. d['checks'] bossa (stub) sadece baslik + mesaj gosterilir."""
+        checks = d.get("checks") or []
+        if status is None:
+            status = ("PASS" if d["ok"] else "FAIL") if checks else "NOT COUPLED"
+        if col is None:
+            col = GREEN if (d["ok"] and checks) else RED
+        card_h = (62 + len(checks) * 24 + 10) if checks else 62
+        card = Panel()
+        card.BackColor = CARD
+        card.Location = Point(16, Y)
+        card.Size = Size(W - 48, card_h)
+        self.Controls.Add(card)
+        strip = Panel()
+        strip.BackColor = col
+        strip.Location = Point(0, 0)
+        strip.Size = Size(4, card_h)
+        card.Controls.Add(strip)
+        _lbl(card, title, 18, 8, 300, 22, Font("Segoe UI", 11, FontStyle.Bold), INK)
+        _lbl(card, status, card.Width - 130, 8, 112, 22,
+             Font("Segoe UI", 10, FontStyle.Bold), col, ContentAlignment.MiddleRight)
+        _lbl(card, sub_, 18, 32, card.Width - 36, 20, FONT_NORMAL, (GREY if checks else col))
+        yy = 62
+        for (lab, st, det) in checks:
+            if st is None:
+                icon, ic = u"\u2013", GREY
+            elif st:
+                icon, ic = u"\u2713", GREEN
+            else:
+                icon, ic = u"\u2717", RED
+            _lbl(card, icon, 18, yy, 22, 22, Font("Segoe UI", 11, FontStyle.Bold), ic)
+            _lbl(card, lab, 42, yy + 2, 240, 20, FONT_NORMAL, INK)
+            _lbl(card, det, 270, yy + 2, card.Width - 288, 20, FONT_NORMAL,
+                 (RED if st is False else GREY), ContentAlignment.MiddleRight)
+            yy += 24
+        return Y + card_h + 10
+
+    def _on_copy(self, sender, e):
+        try:
+            t_ = self._full_text.replace("\r\n", "\n").replace("\n", "\r\n")
+            Clipboard.SetText(t_)
+        except:
+            pass
+
+    def _on_close(self, sender, e):
+        self.Close()
+
+
+# ------------------------------------------------------------
+# Form
+# ------------------------------------------------------------
+# ------------------------------------------------------------
+# Arayuz stili (renk / font / butonlar)
+# ------------------------------------------------------------
+FORM_W    = 700
+GRP_W     = 676
+GRP_X     = 8
+LBL_H     = 20
+ROW_H     = 28
+CTRL_FONT = FONT_NORMAL
+HDR_FONT  = FONT_BOLD
+BTN_BLUE  = Color.FromArgb(0, 120, 215)
+BTN_RED   = Color.FromArgb(180, 30, 30)
+MAX_CONTENT_H = 560
+NAV_H         = 52
+COL_L_W       = 280          # Name Selection secici genisligi (sag sutun)
+COL_R_X       = 364          # sag sutun (Name Selection) baslangic x
+COL_DIV_X     = 348          # ayirici cizgi x
+TILE_BG       = Color.FromArgb(244, 246, 248)
+TILE_OK       = Color.FromArgb(231, 244, 234)
+TILE_WARN     = Color.FromArgb(255, 243, 214)
+
+
+def _blue_btn(text, w, h):
+    b = Button()
+    b.Text = text
+    b.Size = Size(w, h)
+    b.Font = HDR_FONT
+    b.BackColor = BTN_BLUE
+    b.ForeColor = Color.White
+    b.FlatStyle = FlatStyle.Flat
+    return b
+
+
+def _grey_btn(text, w, h):
+    b = Button()
+    b.Text = text
+    b.Size = Size(w, h)
+    b.Font = CTRL_FONT
+    return b
+
+
+def _red_btn(text, w, h):
+    b = Button()
+    b.Text = text
+    b.Size = Size(w, h)
+    b.Font = CTRL_FONT
+    b.BackColor = BTN_RED
+    b.ForeColor = Color.White
+    b.FlatStyle = FlatStyle.Flat
+    return b
+
+
+def ns_is_node_based(ns_name):
+    """True: NS node tabanli (ya da tipi okunamadi -> dokunma). False: geometri (face/body) tabanli."""
+    try:
+        ns = find_ns_object(ns_name)
+        return "Node" in str(ns.Location.SelectionType)
+    except:
+        return True
+
+
+class MultiNSSelector(Panel):
+    """Dinamik satirlar: [NS ComboBox] [+] [-]  (+ yeni satir ekler, - satiri siler)."""
+    BTN_W = 28
+    PAD   = 4
+
+    def __init__(self, ns_names, available_w):
+        super(MultiNSSelector, self).__init__()
+        self._ns_names  = ns_names
+        self._avail_w   = available_w
+        self._row_data  = []          # (panel, cmb)
+        self._on_change = None
+        self.BackColor  = Color.Transparent
+        self.Size       = Size(available_w, ROW_H)
+        self._add_row()
+
+    def _build_row(self, row_idx):
+        pnl = Panel()
+        pnl.Size      = Size(self._avail_w, ROW_H)
+        pnl.Location  = Point(0, row_idx * ROW_H)
+        pnl.BackColor = Color.Transparent
+
+        cmb_w = self._avail_w - 2 * (self.BTN_W + self.PAD) - self.PAD
+        cmb = ComboBox()
+        cmb.DropDownStyle = ComboBoxStyle.DropDownList
+        cmb.Location      = Point(0, 2)
+        cmb.Size          = Size(cmb_w, 24)
+        cmb.Font          = CTRL_FONT
+        cmb.Items.Add("-- Select --")
+        for n in self._ns_names:
+            cmb.Items.Add(n)
+        cmb.SelectedIndex = 0
+        _no_scroll_cmb(cmb)
+        pnl.Controls.Add(cmb)
+
+        btn_x = cmb_w + self.PAD
+        btn_add = _grey_btn("+", self.BTN_W, 24)
+        btn_add.Location = Point(btn_x, 2)
+        btn_add.Click   += self._add_row
+        pnl.Controls.Add(btn_add)
+
+        btn_rem = _red_btn("-", self.BTN_W, 24)
+        btn_rem.Location = Point(btn_x + self.BTN_W + self.PAD, 2)
+        btn_rem.Click   += self._remove_row
+        pnl.Controls.Add(btn_rem)
+        return pnl, cmb
+
+    def _add_row(self, s=None, e=None):
+        pnl, cmb = self._build_row(len(self._row_data))
+        self._row_data.append((pnl, cmb))
+        self.Controls.Add(pnl)
+        self._reflow()
+        if self._on_change:
+            self._on_change()
+
+    def _remove_row(self, s, e):
+        if len(self._row_data) <= 1:
+            return
+        btn_pnl = s.Parent
+        target = None
+        for entry in self._row_data:
+            if entry[0] is btn_pnl:
+                target = entry
+                break
+        if target is None:
+            return
+        self.Controls.Remove(target[0])
+        self._row_data.remove(target)
+        self._reflow()
+        if self._on_change:
+            self._on_change()
+
+    def _reflow(self):
+        for i, (pnl, _c) in enumerate(self._row_data):
+            pnl.Location = Point(0, i * ROW_H)
+        self.Size = Size(self._avail_w, max(ROW_H, len(self._row_data) * ROW_H))
+
+    def GetSelectedNames(self):
+        seen = set()
+        out = []
+        for _p, cmb in self._row_data:
+            if cmb.SelectedIndex > 0:
+                n = str(cmb.SelectedItem)
+                if n.upper() not in seen:
+                    seen.add(n.upper())
+                    out.append(n)
+        return out
+
+
+# ------------------------------------------------------------
+# Form
+# ------------------------------------------------------------
+class CyclicForm(Form):
+
+    def __init__(self):
+        self.Text = "Cyclic Couple Setup"
+        self.StartPosition = FormStartPosition.CenterScreen
+        self.FormBorderStyle = FormBorderStyle.FixedDialog
+        self.MaximizeBox = False
+        self.MinimizeBox = False
+        self.BackColor = SystemColors.Control
+        self.TopMost = True          # grafik ekraninda face secerken pencere gorunur kalsin
+        self._nav_added = False
+
+        sp = Panel()
+        sp.Location = Point(0, 0)
+        sp.Size = Size(FORM_W, MAX_CONTENT_H)
+        sp.AutoScroll = True
+        sp.BackColor = SystemColors.Control
+        self.Controls.Add(sp)
+        self._sp = sp
+
+        W = GRP_W - 20
+
+        # ---------------- Analysis ----------------
+        g1 = GroupBox()
+        g1.Text = "Analysis"
+        g1.Font = HDR_FONT
+        g1.Width = GRP_W
+        g1.Height = 62
+        sp.Controls.Add(g1)
+        self._g1 = g1
+
+        self._analyses = []
+        try:
+            self._analyses = list(Model.Analyses)
+        except:
+            pass
+        self._cb_ana = ComboBox()
+        self._cb_ana.Location = Point(10, 24)
+        self._cb_ana.Size = Size(W, 24)
+        self._cb_ana.DropDownStyle = ComboBoxStyle.DropDownList
+        self._cb_ana.Font = CTRL_FONT
+        self._cb_ana.Items.Add("-- Select --")
+        for a in self._analyses:
+            try:
+                atype = str(a.AnalysisType)
+            except:
+                atype = "Unknown"
+            self._cb_ana.Items.Add(a.Name + "  [" + atype + "]")
+        self._cb_ana.SelectedIndex = 0 if len(self._analyses) != 1 else 1
+        _no_scroll_cmb(self._cb_ana)
+        g1.Controls.Add(self._cb_ana)
+
+        # ---------------- Source: Name Selection | model (yan yana) ----------------
+        g2 = GroupBox()
+        g2.Text = "Nodes to couple"
+        g2.Font = HDR_FONT
+        g2.Width = GRP_W
+        sp.Controls.Add(g2)
+        self._g2 = g2
+
+        # ----- sol sutun: Select from model (varsayilan) -----
+        self.rb_model = RadioButton()
+        self.rb_model.Text = "Select from model (faces / nodes)"
+        self.rb_model.Font = CTRL_FONT
+        self.rb_model.Location = Point(10, 22)
+        self.rb_model.Size = Size(320, 22)
+        self.rb_model.Checked = True
+        self.rb_model.CheckedChanged += self._on_source
+        g2.Controls.Add(self.rb_model)
+
+        self._btn_apply = _blue_btn("Apply faces", 100, 28)
+        self._btn_apply.Location = Point(10, 50)
+        self._btn_apply.Click += self.on_apply
+        g2.Controls.Add(self._btn_apply)
+
+        self._btn_excl = _grey_btn("Exclude edge nodes", 140, 28)
+        self._btn_excl.Location = Point(116, 50)
+        self._btn_excl.Click += self.on_exclude
+        g2.Controls.Add(self._btn_excl)
+
+        self._btn_clear = _grey_btn("Clear all", 74, 28)
+        self._btn_clear.Location = Point(262, 50)
+        self._btn_clear.Click += self.on_clear
+        g2.Controls.Add(self._btn_clear)
+
+        # sayi kartlari
+        self._tiles = {}
+        for i, (key, cap) in enumerate((("faces", "faces"), ("nodes", "nodes"), ("excl", "excluded"))):
+            pn = Panel()
+            pn.Location = Point(10 + i * 108, 90)
+            pn.Size = Size(102, 54)
+            pn.BackColor = TILE_BG
+            lb_n = Label()
+            lb_n.Font = Font("Segoe UI", 14, FontStyle.Regular)
+            lb_n.Location = Point(0, 4)
+            lb_n.Size = Size(102, 28)
+            lb_n.TextAlign = ContentAlignment.MiddleCenter
+            lb_n.Text = u"\u2013"
+            lb_c = Label()
+            lb_c.Font = Font("Segoe UI", 8, FontStyle.Regular)
+            lb_c.ForeColor = Color.Gray
+            lb_c.Location = Point(0, 32)
+            lb_c.Size = Size(102, 16)
+            lb_c.TextAlign = ContentAlignment.MiddleCenter
+            lb_c.Text = cap
+            pn.Controls.Add(lb_n)
+            pn.Controls.Add(lb_c)
+            g2.Controls.Add(pn)
+            self._tiles[key] = (pn, lb_n)
+
+        # alan eslesme cipi
+        self._lbl_chip = Label()
+        self._lbl_chip.Font = Font("Segoe UI", 8.5, FontStyle.Regular)
+        self._lbl_chip.Location = Point(10, 152)
+        self._lbl_chip.Size = Size(330, 22)
+        self._lbl_chip.TextAlign = ContentAlignment.MiddleLeft
+        self._lbl_chip.BackColor = TILE_BG
+        self._lbl_chip.ForeColor = Color.Gray
+        self._lbl_chip.Text = "  Areas: -"
+        g2.Controls.Add(self._lbl_chip)
+
+        # ipucu / son durum / hata mesaji
+        self._lbl_status = Label()
+        self._lbl_status.Font = Font("Segoe UI", 8.5, FontStyle.Regular)
+        self._lbl_status.Location = Point(10, 180)
+        self._lbl_status.Size = Size(320, 46)
+        self._lbl_status.ForeColor = Color.Gray
+        g2.Controls.Add(self._lbl_status)
+        self._applied = None
+        self._excl = {"nodes": set(), "edges": 0}
+
+        # ayirici
+        self._divider = Panel()
+        self._divider.BackColor = Color.Silver
+        self._divider.Size = Size(1, 100)
+        g2.Controls.Add(self._divider)
+
+        # ----- sag sutun: Name Selection(s) -----
+        self.rb_ns = RadioButton()
+        self.rb_ns.Text = "Name Selection(s)"
+        self.rb_ns.Font = CTRL_FONT
+        self.rb_ns.Location = Point(COL_R_X, 22)
+        self.rb_ns.Size = Size(280, 22)
+        self.rb_ns.CheckedChanged += self._on_source
+        g2.Controls.Add(self.rb_ns)
+
+        self._ns_sel = MultiNSSelector(get_name_selections(), COL_L_W)
+        g2.Controls.Add(self._ns_sel)
+        self._ns_sel._on_change = self._relayout
+
+        # ---------------- Coordinate system ----------------
+        g3 = GroupBox()
+        g3.Text = "Cylindrical Coordinate System"
+        g3.Font = HDR_FONT
+        g3.Width = GRP_W
+        g3.Height = 62
+        sp.Controls.Add(g3)
+        self._g3 = g3
+
+        self._cs_objs = get_coordinate_systems()
+        self.cb_cs = ComboBox()
+        self.cb_cs.Location = Point(10, 24)
+        self.cb_cs.Size = Size(W, 24)
+        self.cb_cs.DropDownStyle = ComboBoxStyle.DropDownList
+        self.cb_cs.Font = CTRL_FONT
+        self.cb_cs.Items.Add("-- Select --")
+        for cs in self._cs_objs:
+            a_, v_ = _find_apdl_attr(cs)
+            tag = ("APDL: " + v_) if v_ else "no APDL Name - will be assigned"
+            try:
+                nm = str(cs.Name)
+            except:
+                nm = "Coordinate System"
+            self.cb_cs.Items.Add(nm + "  [" + tag + "]")
+        self.cb_cs.SelectedIndex = 0 if len(self._cs_objs) != 1 else 1
+        _no_scroll_cmb(self.cb_cs)
+        self.cb_cs.SelectedIndexChanged += self._on_cs_changed
+        g3.Controls.Add(self.cb_cs)
+
+        # ---------------- Sector angle ----------------
+        g4 = GroupBox()
+        g4.Text = "Sector Angle (Degree)"
+        g4.Font = HDR_FONT
+        g4.Width = GRP_W
+        g4.Height = 60
+        sp.Controls.Add(g4)
+        self._g4 = g4
+
+        self.chk_auto = CheckBox()
+        self.chk_auto.Text = "Auto-detect angle"
+        self.chk_auto.Font = CTRL_FONT
+        self.chk_auto.Checked = True
+        self.chk_auto.Location = Point(10, 22)
+        self.chk_auto.Size = Size(150, 22)
+        self.chk_auto.CheckedChanged += self._on_auto
+        g4.Controls.Add(self.chk_auto)
+
+        self.tb_angle = TextBox()
+        self.tb_angle.Location = Point(170, 21)
+        self.tb_angle.Size = Size(110, 24)
+        self.tb_angle.Font = CTRL_FONT
+        self.tb_angle.KeyPress += self._angle_keypress
+        self.tb_angle.Text = "auto"
+        self.tb_angle.Enabled = False
+        g4.Controls.Add(self.tb_angle)
+
+        # ',' kabul edilmez: APDL komutu ondalik ayirici olarak '.' ister
+        self.lbl_angle_hint = Label()
+        self.lbl_angle_hint.Text = "Use . (dot) as decimal separator"
+        self.lbl_angle_hint.Font = FONT_ITALIC
+        self.lbl_angle_hint.ForeColor = Color.Firebrick
+        self.lbl_angle_hint.Location = Point(292, 25)
+        self.lbl_angle_hint.Size = Size(W - 292, 20)
+        self.lbl_angle_hint.Visible = False
+        g4.Controls.Add(self.lbl_angle_hint)
+
+        self._on_source()
+        self._refresh_status()
+        self._relayout()
+
+    # --------------------------------------------------------
+    # yerlesim
+    # --------------------------------------------------------
+    def _relayout(self):
+        # g2 ic yerlesim
+        sel = self._ns_sel
+        sel.Location = Point(COL_R_X + 16, 48)
+        h = max(48 + sel.Height + 10, 236)
+        self._g2.Height = h
+        self._divider.Location = Point(COL_DIV_X, 24)
+        self._divider.Size = Size(1, h - 34)
+        # gruplari alt alta diz
+        y = 8
+        for g in (self._g1, self._g2, self._g3, self._g4):
+            g.Location = Point(GRP_X, y)
+            y += g.Height + 8
+        self._finish(y)
+
+    def _finish(self, content_h):
+        visible_h = min(content_h + 6, MAX_CONTENT_H)
+        self._sp.Size = Size(FORM_W, visible_h)
+        self.ClientSize = Size(FORM_W, visible_h + NAV_H)
+        if not self._nav_added:
+            self._btn_run = _blue_btn("Add command", 120, 34)
+            self._btn_run.Click += self.on_run
+            self._btn_cancel = _grey_btn("Cancel", 100, 34)
+            self._btn_cancel.Click += self.on_cancel
+            self.Controls.Add(self._btn_run)
+            self.Controls.Add(self._btn_cancel)
+            self._btn_check = _grey_btn("Check couples", 130, 34)
+            self._btn_check.Click += self.on_check
+            self.Controls.Add(self._btn_check)
+            self._btn_verify = _grey_btn("Verify with solver", 140, 34)
+            self._btn_verify.Click += self.on_verify
+            self.Controls.Add(self._btn_verify)
+            try:
+                tt = System.Windows.Forms.ToolTip()
+                tt.SetToolTip(self._btn_check,
+                              "Checks the existing (non-suppressed) couple snippets from the node coordinates.\n"
+                              "Does not run the solver. No new snippet is added.")
+                tt.SetToolTip(self._btn_verify,
+                              "Runs the analysis once and verifies the couples from the solver output.\n"
+                              "Slower; use it as a final confirmation.")
+                self._tt = tt
+            except:
+                pass
+            self.AcceptButton = self._btn_run
+            self.CancelButton = self._btn_cancel
+            self._nav_added = True
+        self._btn_run.Location = Point(FORM_W - 244, visible_h + 9)
+        self._btn_cancel.Location = Point(FORM_W - 114, visible_h + 9)
+        self._btn_check.Location = Point(16, visible_h + 9)
+        self._btn_verify.Location = Point(16 + 130 + 8, visible_h + 9)
+
+    # --------------------------------------------------------
+    # olaylar
+    # --------------------------------------------------------
+    def _on_source(self, sender=None, e=None):
+        self._ns_sel.Enabled = self.rb_ns.Checked
+        self._update_buttons()
+
+    def _update_buttons(self):
+        model = self.rb_model.Checked
+        self._btn_apply.Enabled = model
+        self._btn_excl.Enabled = model
+        self._btn_clear.Enabled = model
+        for key in self._tiles:
+            self._tiles[key][0].Visible = True
+
+    def _on_auto(self, sender, e):
+        auto = self.chk_auto.Checked
+        self.tb_angle.Enabled = not auto
+        if auto:
+            self.tb_angle.Text = "auto"
+            self.lbl_angle_hint.Visible = False
+        elif self.tb_angle.Text == "auto":
+            self.tb_angle.Text = ""
+
+    def _angle_keypress(self, sender, e):
+        """Sector angle: sadece rakam, '.', '+', '-' ; ',' engellenir."""
+        ch = str(e.KeyChar)
+        if ch == ",":
+            e.Handled = True
+            self.lbl_angle_hint.Visible = True
+            return
+        if len(ch) == 1 and ord(ch) >= 32 and ch not in "0123456789.+-":
+            e.Handled = True
+            return
+        self.lbl_angle_hint.Visible = False
+
+    def _warn(self, text, title="Warning"):
+        MessageBox.Show(text, title, MessageBoxButtons.OK, MessageBoxIcon.Warning)
+
+    def _current_analysis(self):
+        try:
+            if self._cb_ana.SelectedIndex > 0:
+                return self._analyses[self._cb_ana.SelectedIndex - 1]
+            if self._analyses:
+                return self._analyses[0]
+        except:
+            pass
+        return None
+
+    def _selected_cs(self):
+        try:
+            if self.cb_cs.SelectedIndex > 0:
+                return self._cs_objs[self.cb_cs.SelectedIndex - 1]
+        except:
+            pass
+        return None
+
+    def _area_summary(self):
+        """Uygulanmis face secimi icin alan karsilastirmasi (CS secili degilse None)."""
+        ap = self._applied
+        if ap is None or not ap.get("faces"):
+            return None
+        cs = self._selected_cs()
+        if cs is None:
+            return {"err": "select the coordinate system to compare the face areas"}
+        mesh = _get_mesh(self._current_analysis())
+        if mesh is None:
+            return {"err": "mesh data not available"}
+        try:
+            return face_area_summary(ap["faces"], mesh, cs)
+        except Exception as ex:
+            return {"err": str(ex)}
+
+    @staticmethod
+    def _area_text(summ):
+        if summ is None:
+            return ""
+        if "err" in summ:
+            return "Area check: " + summ["err"]
+        mark = u"\u2713 match" if summ["ok"] else u"\u26a0 differ"
+        return u"Area A: {:.6g}   B: {:.6g}   (\u0394 {:.2f} %,  {} / {} faces)  {}".format(
+            summ["a"], summ["b"], summ["diff"], summ["na"], summ["nb"], mark)
+
+    @staticmethod
+    def _fmt_n(n):
+        return "{:,}".format(int(n)).replace(",", " ")
+
+    def _set_tile(self, key, text, back):
+        pn, lb = self._tiles[key]
+        lb.Text = text
+        pn.BackColor = back
+        lb.BackColor = back
+        for c in pn.Controls:
+            c.BackColor = back
+
+    def _refresh_status(self):
+        ap = self._applied
+        ex_ = self._excl
+        removed = 0
+        if ap is not None:
+            removed = len(ex_["nodes"] & ap["nodes"])
+        # kartlar
+        if ap is None:
+            self._set_tile("faces", u"\u2013", TILE_BG)
+            self._set_tile("nodes", u"\u2013", TILE_BG)
+        else:
+            nf = len(ap.get("faces") or [])
+            self._set_tile("faces", str(nf) if nf else u"\u2013", TILE_OK)
+            self._set_tile("nodes", self._fmt_n(len(ap["nodes"])), TILE_OK)
+        if ex_["nodes"]:
+            self._set_tile("excl", self._fmt_n(removed if ap is not None else len(ex_["nodes"])),
+                           TILE_WARN if removed or ap is None else TILE_BG)
+        else:
+            self._set_tile("excl", "0" if ap is not None else u"\u2013", TILE_BG)
+        # alan cipi
+        chip_back, chip_fore = TILE_BG, Color.Gray
+        if ap is None:
+            chip = "  Areas: -"
+        else:
+            summ = self._area_summary()
+            if summ is None:
+                chip = "  Areas: -"
+            elif "err" in summ:
+                chip = "  Area check: " + summ["err"]
+                chip_back, chip_fore = TILE_WARN, AMBER
+            elif summ["ok"]:
+                chip = u"  \u2713 Areas match \u00b7 A {:.5g} \u00b7 B {:.5g} \u00b7 \u0394 {:.2f} %".format(
+                    summ["a"], summ["b"], summ["diff"])
+                chip_back, chip_fore = TILE_OK, GREEN
+            else:
+                chip = u"  \u26a0 Areas differ \u00b7 A {:.5g} \u00b7 B {:.5g} \u00b7 \u0394 {:.2f} %".format(
+                    summ["a"], summ["b"], summ["diff"])
+                chip_back, chip_fore = TILE_WARN, AMBER
+        self._lbl_chip.Text = chip
+        self._lbl_chip.BackColor = chip_back
+        self._lbl_chip.ForeColor = chip_fore
+        # ipucu / ozet
+        if ap is None and not ex_["nodes"]:
+            self._lbl_status.ForeColor = Color.Gray
+            self._lbl_status.Text = ("Select faces in the graphics window, then press Apply faces.\n"
+                                     "Optional: select edges, then press Exclude edge nodes.")
+        elif ap is None:
+            self._lbl_status.ForeColor = AMBER
+            self._lbl_status.Text = u"{} edge{} selected to exclude. Faces are not applied yet.".format(
+                ex_["edges"], "" if ex_["edges"] == 1 else "s")
+        else:
+            final_n = len(ap["nodes"]) - removed
+            txt = u"Final: {} nodes will be coupled".format(self._fmt_n(final_n))
+            if ex_["nodes"]:
+                txt += u"  \u00b7  {} edge{} excluded".format(ex_["edges"], "" if ex_["edges"] == 1 else "s")
+                if removed == 0:
+                    txt += "\nNone of the excluded edge nodes lie on the applied faces."
+            self._lbl_status.ForeColor = AMBER if (ex_["nodes"] and removed == 0) else GREEN
+            self._lbl_status.Text = txt
+        self._update_buttons()
+
+    def _apply_selection(self):
+        nodes, desc, err, faces = read_graphics_selection(self._current_analysis())
+        if err:
+            self._applied = None
+            self._refresh_status()
+            self._lbl_status.ForeColor = Color.Firebrick
+            self._lbl_status.Text = "Faces not applied: " + err + "."
+            return False
+        self._applied = {"nodes": nodes, "desc": desc, "faces": faces}
+        self._refresh_status()
+        return True
+
+    def on_apply(self, sender, event):
+        self._apply_selection()
+
+    def on_clear(self, sender, event):
+        self._applied = None
+        self._excl = {"nodes": set(), "edges": 0}
+        self._refresh_status()
+
+    def on_exclude(self, sender, event):
+        """'Exclude edge nodes': grafik ekraninda secili edge'lerin node'lari couple disinda birakilir.
+        Face Apply gibi: onceki edge secimini degistirir (birikmez)."""
+        nodes, n_edges, err = read_edge_nodes(self._current_analysis())
+        if err:
+            self._warn("Exclude edge nodes: " + err + ".", "Exclude edge nodes")
+            return
+        if self._applied is not None and not (nodes & self._applied["nodes"]):
+            self._warn("None of the selected edges' nodes belong to the applied faces.", "Exclude edge nodes")
+            return
+        self._excl = {"nodes": set(nodes), "edges": n_edges}
+        self._refresh_status()
+
+    def on_excl_reset(self, sender, event):
+        self._excl = {"nodes": set(), "edges": 0}
+        self._refresh_status()
+
+    def _final_nodes(self):
+        """Uygulanmis face node'lari - dislanan node'lar. (set, aciklama)"""
+        ap = self._applied
+        final = set(ap["nodes"]) - self._excl["nodes"]
+        desc = ap["desc"]
+        removed = len(ap["nodes"]) - len(final)
+        if removed:
+            desc += ", {} excluded -> {} nodes".format(removed, len(final))
+        return final, desc, removed
+
+    def _on_cs_changed(self, sender, e):
+        if self._applied is not None:
+            self._refresh_status()
+
+    def _geo_precheck(self, analysis, ns_list, cs_obj, auto, angle_txt):
+        """Add command oncesi geometrik kontrol. Donus: sorun listesi ([] = sorun yok) veya None (kontrol yapilamadi)."""
+        mesh = _get_mesh(analysis)
+        if mesh is None:
+            return None
+        msgs = []
+        self.Cursor = System.Windows.Forms.Cursors.WaitCursor
+        try:
+            for ns in ns_list:
+                self._scr_phase("Checking geometry - " + ns + "...")
+                res, ids, why = geo_eval(analysis, mesh, ns, cs_obj, "" if auto else angle_txt)
+                if res is None:
+                    return None
+                for it in geo_issues(res):
+                    msgs.append("{}: {}".format(ns, it))
+        finally:
+            self.Cursor = System.Windows.Forms.Cursors.Default
+        return msgs
+
+    def _scr_phase(self, text):
+        """Add command sirasinda o an ne yapildigini gosteren islem penceresi (kapaliysa acar)."""
+        try:
+            if getattr(self, "_scr", None) is None:
+                self._scr = ProcessingScreen(False)
+            self._scr.set_phase(text)
+        except:
+            pass
+
+    def _scr_close(self):
+        s_ = getattr(self, "_scr", None)
+        self._scr = None
+        if s_ is not None:
+            try:
+                s_.close()
+            except:
+                pass
+
+    def _take_scr(self):
+        """Acik islem penceresini devreder (yoksa acar); kapatma sorumlulugu cagirana gecer."""
+        if getattr(self, "_scr", None) is None:
+            self._scr = ProcessingScreen(False)
+        s_ = self._scr
+        self._scr = None
+        return s_
+
+    def _ask(self, *args):
+        """MessageBox: soru sorarken islem penceresi kapanir (sonraki adimda yeniden acilir)."""
+        self._scr_close()
+        return MessageBox.Show(*args)
+
+    def _ask_warn(self, text, title="Warning"):
+        self._scr_close()
+        self._warn(text, title)
+
+    def on_run(self, sender, event):
+        self._scr = None
+        try:
+            self._on_run_impl(sender, event)
+        finally:
+            self._scr_close()
+
+    def _on_run_impl(self, sender, event):
+        if self._cb_ana.SelectedIndex <= 0:
+            self._ask_warn("Please select an analysis.")
+            return
+        analysis = self._analyses[self._cb_ana.SelectedIndex - 1]
+
+        from_model = self.rb_model.Checked
+        ns_list = [] if from_model else self._ns_sel.GetSelectedNames()
+        auto = self.chk_auto.Checked
+        angle_txt = self.tb_angle.Text.strip()
+
+        missing = []
+        if not from_model and not ns_list:
+            missing.append("- Name Selection (pick at least one, or use 'Select from model')")
+        if self.cb_cs.SelectedIndex <= 0:
+            missing.append("- Cylindrical Coordinate System")
+        if not auto and not angle_txt:
+            missing.append("- Sector Angle (or enable auto-detect)")
+        if missing:
+            self._ask_warn("Please fill in the following fields:\n\n" + "\n".join(missing), "Missing Fields")
+            return
+
+        if not auto:
+            if "," in angle_txt:
+                self.lbl_angle_hint.Visible = True
+                self._ask_warn("Sector Angle must use '.' (dot) as the decimal separator, not ','.", "Sector Angle")
+                return
+            if not re.match(r"^[+-]?(\d+\.?\d*|\.\d+)$", angle_txt):
+                self._ask_warn("Sector Angle is not a valid number: '" + angle_txt + "'", "Sector Angle")
+                return
+            if not (0.0 < float(angle_txt) < 360.0):
+                self._ask_warn("Sector Angle must be between 0 and 360 degrees.", "Sector Angle")
+                return
+
+        self._scr_phase("Starting...")
+        # --- CS'in APDL Name'i (yoksa benzersiz uret) ---
+        cs_obj = self._cs_objs[self.cb_cs.SelectedIndex - 1]
+        cs_name, newly_assigned, err = ensure_apdl_name(cs_obj)
+        if err:
+            self._ask(err, "Coordinate System", MessageBoxButtons.OK, MessageBoxIcon.Error)
+            return
+
+        # --- Kaynak: model secimi ya da Name Selection (face tabanliysa node'a cevir) ---
+        created_objs = []      # bu calismada olusturulan NS'ler
+        conv_info = []
+
+        def drop_created():
+            for o in created_objs:
+                try:
+                    o.Delete()
+                except:
+                    pass
+
+        area_row = ""
+        face_obj, face_note, group_base = None, "", None
+        if from_model:
+            if self._applied is None:
+                self._apply_selection()            # Apply'a basilmadiysa mevcut secimi dene
+            ap = self._applied
+            if ap is None:
+                self._ask_warn("Select the two sector faces in the graphics window and press Apply faces.", "Selection")
+                return
+            summ = self._area_summary()
+            area_row = self._area_text(summ)
+            if summ is not None and "err" not in summ and not summ["ok"]:
+                res = self._ask(
+                    "The total face areas of the two sector sides differ by {:.2f} %.\n\n".format(summ["diff"]) +
+                    "Side A: {:.6g}\nSide B: {:.6g}\n\n".format(summ["a"], summ["b"]) +
+                    "Both sector faces should have the same area. Continue anyway?",
+                    "Face areas", MessageBoxButtons.YesNo, MessageBoxIcon.Warning)
+                if res != DialogResult.Yes:
+                    return
+            self._scr_phase("Collecting the nodes of the selected faces...")
+            final_nodes, final_desc, n_removed = self._final_nodes()
+            if not final_nodes:
+                self._ask_warn("All nodes were excluded - nothing left to couple.", "Selection")
+                return
+            # 1) secilen face'lerden yuzey tabanli NS, 2) node'lara cevrilmis node-based NS
+            group_base = free_ns_name("Cyclic_Faces")
+            if ap.get("faces"):
+                self._scr_phase("Creating face name selection (" + group_base + "_Surf)...")
+                try:
+                    face_obj, ferr_ = make_face_ns([f_[0] for f_ in ap["faces"]], group_base + "_Surf")
+                except Exception as ex:
+                    face_obj, ferr_ = None, str(ex)
+                if face_obj is not None:
+                    created_objs.append(face_obj)
+                else:
+                    face_note = "Face name selection not created: " + str(ferr_)[:90]
+            self._scr_phase("Creating node name selection ({} nodes)...".format(len(final_nodes)))
+            ns_obj_, ns_name_, err_ = make_node_ns(final_nodes, name=group_base)
+            if err_:
+                self._ask("Error: " + err_, "Name Selection", MessageBoxButtons.OK, MessageBoxIcon.Error)
+                return
+            created_objs.append(ns_obj_)
+            conv_info.append(ns_name_ + "  (from " + final_desc + ")")
+            ns_list = [ns_name_]
+        else:
+            new_list = []
+            for ns in ns_list:
+                if ns_is_node_based(ns):
+                    new_list.append(ns)
+                    continue
+                self._scr_phase("Converting " + ns + " to nodes...")
+                nodes_, note_ = get_ns_node_set(ns, analysis)
+                if not nodes_:
+                    drop_created()
+                    self._ask("Name selection '" + ns + "' could not be converted to nodes: " + str(note_),
+                                    "Name Selection", MessageBoxButtons.OK, MessageBoxIcon.Error)
+                    return
+                base_ = re.sub(r"[^A-Za-z0-9_]", "_", ns)[:22] + "_Nodes"
+                ns_obj_, ns_name_, err_ = make_node_ns(nodes_, base_)
+                if err_:
+                    drop_created()
+                    self._ask("Error: " + err_, "Name Selection", MessageBoxButtons.OK, MessageBoxIcon.Error)
+                    return
+                created_objs.append(ns_obj_)
+                conv_info.append("{}  ->  {}".format(ns, ns_name_))
+                new_list.append(ns_name_)
+            ns_list = new_list
+
+        # --- On kontrol: node cakismasi (mevcut couple komutlari ve secilen NS'ler kendi arasinda) ---
+        self._scr_phase("Checking node overlap with existing couple commands...")
+        try:
+            ex_cmds, _sup = scan_existing_couples(analysis)
+        except:
+            ex_cmds = []
+
+        def _sn(nm):
+            nm = str(nm)
+            return nm[len("Cyclic Couple_"):] if nm.startswith("Cyclic Couple_") else nm
+
+        owners = []                       # (etiket, node_kumesi)
+        for e_ in ex_cmds:
+            for nm_ in e_["ns"]:
+                try:
+                    nds_, _n = get_ns_node_set(nm_, analysis)
+                except:
+                    nds_ = None
+                if nds_:
+                    owners.append((_sn(e_["name"]), nds_))
+        plan = []                         # (ns, node_kumesi, cikarilacak, {etiket: sayi})
+        for ns in ns_list:
+            try:
+                nds_, _n = get_ns_node_set(ns, analysis)
+            except:
+                nds_ = None
+            if not nds_:
+                plan.append((ns, None, set(), {}))
+                continue
+            removal, who = set(), {}
+            for lab_, onodes in owners:
+                ov = nds_ & onodes
+                if ov:
+                    removal |= ov
+                    who[lab_] = len(ov)
+            plan.append((ns, nds_, removal, who))
+            owners.append((ns, nds_ - removal))
+        conflicts = [(ns_, rem_, who_) for (ns_, nds_, rem_, who_) in plan if rem_]
+        if conflicts:
+            lines_ = []
+            for ns_, rem_, who_ in conflicts[:4]:
+                lines_.append("'{}': {} node{} already coupled by {}".format(
+                    ns_, len(rem_), "" if len(rem_) == 1 else "s", ", ".join(sorted(who_.keys()))))
+            res = self._ask(
+                "Some nodes would be coupled twice:\n\n  " + "\n  ".join(lines_) +
+                "\n\nRemove them from the new command?\n\n"
+                "Yes = remove     No = keep     Cancel = don't add",
+                "Node overlap", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning)
+            if res == DialogResult.Cancel:
+                drop_created()
+                return
+            if res == DialogResult.Yes:
+                new_list2 = []
+                for (ns_, nds_, rem_, who_) in plan:
+                    if not rem_:
+                        new_list2.append(ns_)
+                        continue
+                    keep_ = nds_ - rem_
+                    if not keep_:
+                        drop_created()
+                        self._ask_warn("All nodes of '" + ns_ + "' are already coupled - nothing to add.", "Node overlap")
+                        return
+                    base_ = re.sub(r"[^A-Za-z0-9_]", "_", ns_)[:22] + "_Unique"
+                    self._scr_phase("Creating " + base_ + " (overlapping nodes removed)...")
+                    o2_, nm2_, er2_ = make_node_ns(keep_, base_)
+                    if er2_:
+                        drop_created()
+                        self._ask("Error: " + er2_, "Name Selection", MessageBoxButtons.OK, MessageBoxIcon.Error)
+                        return
+                    for o_ in list(created_objs):        # bu calismada olusturulan eski NS'i sil
+                        try:
+                            if str(o_.Name).upper() == ns_.upper():
+                                o_.Delete()
+                                created_objs.remove(o_)
+                        except:
+                            pass
+                    created_objs.append(o2_)
+                    conv_info.append("{}  ->  {}  ({} overlapping nodes removed)".format(ns_, nm2_, len(rem_)))
+                    new_list2.append(nm2_)
+                ns_list = new_list2
+
+        # --- On kontrol: geometri (aci, eksik node, gevsek cift); yapilamazsa sadece cift sayi kontrolu ---
+        geo_msgs = None
+        self._scr_phase("Checking geometry...")
+        try:
+            geo_msgs = self._geo_precheck(analysis, ns_list, cs_obj, auto, angle_txt)
+        except:
+            geo_msgs = None
+        if geo_msgs:
+            res = self._ask(
+                "Geometry check found problems:\n\n  " + "\n  ".join(geo_msgs[:8]) +
+                ("\n  ..." if len(geo_msgs) > 8 else "") +
+                "\n\nAdd the command anyway?",
+                "Geometry check", MessageBoxButtons.YesNo, MessageBoxIcon.Warning)
+            if res != DialogResult.Yes:
+                drop_created()
+                return
+        elif geo_msgs is None:
+            odd = []
+            for ns in ns_list:
+                try:
+                    nodes_, note_ = get_ns_node_set(ns, analysis)
+                    if nodes_ is not None and len(nodes_) % 2 != 0:
+                        odd.append("{} ({} nodes)".format(ns, len(nodes_)))
+                except:
+                    pass
+            if odd:
+                res = self._ask(
+                    "These name selections have an ODD number of nodes:\n\n  " + "\n  ".join(odd) +
+                    "\n\nEvery node needs a partner, so the couple cannot be complete.\n\nContinue anyway?",
+                    "Pre-check", MessageBoxButtons.YesNo, MessageBoxIcon.Warning)
+                if res != DialogResult.Yes:
+                    drop_created()
+                    return
+
+        screen = self._take_scr()
+        self.Hide()
+        couple_cmds = {}
+        angles = {}            # NS (BUYUK HARF) -> aci metni
+        existing, n_supp = [], 0
+        added = []
+        grp_name, group_note = None, ""
+        try:
+            # --- 1) Sector angle ---
+            fails = []
+            for ns in ns_list:
+                if auto:
+                    screen.set_phase("Detecting sector angle - " + ns + "...")
+                    try:
+                        ang, info = detect_sector_angle(ns, cs_obj, analysis)
+                    except Exception as ex:
+                        ang, info = None, str(ex)
+                    if ang is None:
+                        fails.append("{}: {}".format(ns, info))
+                    else:
+                        angles[ns.upper()] = angle_str(ang)
+                else:
+                    angles[ns.upper()] = angle_txt
+            if fails:
+                screen.close()
+                screen = None
+                self.Show()
+                drop_created()
+                self._warn("The sector angle could not be detected:\n\n  " + "\n  ".join(fails) +
+                           "\n\nCheck the coordinate system / name selection, or untick auto-detect "
+                           "and enter the angle manually.", "Sector Angle")
+                return
+
+            # --- 1b) Analizde onceden var olan (suppress olmayan) couple snippet'leri (sadece bilgi) ---
+            screen.set_phase("Scanning existing couple commands...")
+            try:
+                existing, n_supp = scan_existing_couples(analysis)
+            except:
+                existing, n_supp = [], 0
+
+            # --- 2) Couple snippet'leri (NS basina bir tane) - analiz CALISTIRILMAZ ---
+            screen.set_phase("Adding couple snippets...")
+            try:
+                for ns in ns_list:
+                    apdl = (
+                        "/prep7\n"
+                        "cmsel,s,{0},node,\n"
+                        "csys,{1}\n"
+                        "NROTAT,ALL\n"
+                        "*GET,CC_NSN,NODE,,COUNT\n"
+                        "*DO,i,1,1000\n"
+                        "CPCYC,ALL,0.001*i,{1},0,{2}\n"
+                        "NSEL,U,CP,,ALL\n"
+                        "*GET,FREE_NODES,NODE,,COUN\n"
+                        "*IF,FREE_NODES,EQ,0,EXIT\n"
+                        "*IF,i,GE,{3},AND,FREE_NODES,EQ,CC_NSN,THEN\n"
+                        "/COM,CYCCOUPLE_ZERO_ABORT:{0}\n"
+                        "*EXIT\n"
+                        "*ENDIF\n"
+                        "*ENDDO\n"
+                        "ALLS\n"
+                        "/SOLU"
+                    ).format(ns, cs_name, angles[ns.upper()], ZERO_CHECK_ITER)
+                    snip_name = "Cyclic Couple_" + ns
+                    couple_cmds[ns.upper()] = send_apdl(analysis, apdl, snip_name)
+                    added.append((snip_name, ns))
+            except Exception as ex:
+                screen.close()
+                screen = None
+                self.Show()
+                drop_created()
+                MessageBox.Show("Error: " + str(ex), "Error", MessageBoxButtons.OK, MessageBoxIcon.Error)
+                return
+
+            # --- 3) Yuzey NS + node NS: tum Add command'lar icin TEK ortak gruba ---
+            if from_model and face_obj is not None:
+                screen.set_phase("Grouping name selections (" + GROUP_NAME + ")...")
+                try:
+                    grp_, gerr_ = group_objects(list(created_objs), GROUP_NAME)
+                except Exception as ex:
+                    grp_, gerr_ = None, str(ex)
+                if grp_ is not None:
+                    grp_name = GROUP_NAME
+                else:
+                    group_note = "Group not updated: " + str(gerr_)[:90]
+        finally:
+            if screen is not None:
+                screen.close()
+
+        # Model secimi kullanildiysa: olusturulan NS artik snippet'te kullaniliyor -> secimi sifirla
+        if from_model:
+            self._applied = None
+            self._excl = {"nodes": set(), "edges": 0}
+            self._refresh_status()
+        self.Show()
+
+        # --- Kisa bildirim (form acik kalir) ---
+        if len(added) == 1:
+            msg = "Command added:  " + added[0][0]
+        else:
+            msg = "{} commands added:\n\n".format(len(added)) + "\n".join("  " + a_[0] for a_ in added)
+        if grp_name:
+            msg += "\n\nGroup:  " + grp_name
+        notes_ = [n_ for n_ in (face_note, group_note) if n_]
+        if notes_:
+            msg += "\n\n" + "\n".join(notes_)
+        try:
+            MessageBox.Show(self, msg, "Cyclic Couple Setup", MessageBoxButtons.OK, MessageBoxIcon.Information)
+        except:
+            MessageBox.Show(msg, "Cyclic Couple Setup", MessageBoxButtons.OK, MessageBoxIcon.Information)
+
+    def on_check(self, sender, event):
+        """Analizdeki mevcut couple komutlarini solver CALISTIRMADAN geometrik olarak kontrol eder."""
+        if self._cb_ana.SelectedIndex <= 0:
+            self._warn("Please select an analysis.")
+            return
+        analysis = self._analyses[self._cb_ana.SelectedIndex - 1]
+        t0 = DateTime.Now
+        self.Cursor = System.Windows.Forms.Cursors.WaitCursor
+        try:
+            try:
+                result, msg, n_supp = geo_check_existing(analysis)
+            except Exception as ex:
+                result, msg, n_supp = None, "Unexpected error during the check:\n" + str(ex), 0
+        finally:
+            self.Cursor = System.Windows.Forms.Cursors.Default
+        if result is None:
+            if not msg:
+                msg = "No active couple (CPCYC) command snippet was found in '" + analysis.Name + "'."
+                if n_supp:
+                    msg += "\n\n{} suppressed snippet{} skipped.".format(n_supp, " was" if n_supp == 1 else "s were")
+            self._warn(msg, "Check couples")
+            return
+        duration_str = "{:.1f} sec".format((DateTime.Now - t0).TotalSeconds).replace(",", ".")
+        n_ex = len(result["existing"])
+        ex_txt = "{} active couple snippet{}".format(n_ex, "" if n_ex == 1 else "s")
+        if n_supp:
+            ex_txt += u"   \u00b7   {} suppressed (skipped)".format(n_supp)
+        info_rows = [("Analysis", analysis.Name), ("Existing snippets", ex_txt),
+                     ("Method", "Geometry check - no solver run")]
+        full = u"\n".join(u"{:<15}: {}".format(k, v) for k, v in info_rows)
+        full += "\nDuration       : " + duration_str + "\n\n" + result["body_text"]
+        try:
+            ReportForm(result, duration_str, info_rows, full).ShowDialog(self)
+        except:
+            ReportForm(result, duration_str, info_rows, full).ShowDialog()
+
+    def on_verify(self, sender, event):
+        """Yeni snippet eklemeden analizdeki mevcut couple komutlarini SOLVER ile calistirip dogrular."""
+        if self._cb_ana.SelectedIndex <= 0:
+            self._warn("Please select an analysis.")
+            return
+        analysis = self._analyses[self._cb_ana.SelectedIndex - 1]
+        try:
+            existing, n_supp = scan_existing_couples(analysis)
+        except:
+            existing, n_supp = [], 0
+        if not existing:
+            msg = "No active couple (CPCYC) command snippet was found in '" + analysis.Name + "'."
+            if n_supp:
+                msg += "\n\n{} suppressed snippet{} skipped.".format(n_supp, " was" if n_supp == 1 else "s were")
+            self._warn(msg, "Verify with solver")
+            return
+
+        start_time = DateTime.Now
+        screen = ProcessingScreen()
+        self.Hide()
+        result, err = None, ""
+        try:
+            try:
+                screen.set_phase("Scanning existing couple commands...")
+                result, err = auto_verify(analysis, [], screen, existing)
+            except Exception as ex:
+                result, err = None, "Unexpected error during verification:\n" + str(ex)
+        finally:
+            screen.close()
+
+        duration_str = fmt_duration(int((DateTime.Now - start_time).TotalSeconds))
+        if result is None and err == STOPPED_MSG:
+            MessageBox.Show("Stopped. The couples were not verified.\n\nDuration: " + duration_str,
+                            "Verify with solver", MessageBoxButtons.OK, MessageBoxIcon.Information)
+        elif result is None:
+            MessageBox.Show("The verification could not be completed.\n\n" + err +
+                            "\n\nDuration: " + duration_str,
+                            "Verify with solver", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+        else:
+            ex_txt = "{} active couple snippet{}".format(len(existing), "" if len(existing) == 1 else "s")
+            if n_supp:
+                ex_txt += u"   \u00b7   {} suppressed (skipped)".format(n_supp)
+            info_rows = [("Analysis", analysis.Name), ("Existing snippets", ex_txt),
+                         ("Method", "Solver run")]
+            full = u"\n".join(u"{:<15}: {}".format(k, v) for k, v in info_rows)
+            full += "\nDuration       : " + duration_str + "\n\n"
+            full += "File           : " + result["path"] + "\nLast modified  : " + result["mtime"] + "\n\n"
+            full += result["body_text"]
+            ReportForm(result, duration_str, info_rows, full).ShowDialog()
+        self.Show()
+
+    def on_cancel(self, sender, event):
+        self.Close()
+
+
+form = CyclicForm()
+System.Windows.Forms.Application.Run(form)
