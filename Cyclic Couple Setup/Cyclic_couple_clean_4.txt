@@ -1,0 +1,1443 @@
+# ============================================================
+#  Cyclic Couple Clean 4  (Ansys Mechanical, IronPython 2.7)
+#  Clean rewrite with the familiar Cyclic Couple Setup window.
+#  The stable tool Cyclic_symmetry_V16 is NOT changed.
+#
+#  How it works:
+#   - Nodes to couple: faces of both sector sides (Apply faces) or a Name Selection.
+#   - Python checks the pairing geometrically (every node needs a partner; works for mixed mesh density)
+#     and chooses ONE safe CPCYC tolerance: covers the largest pair distance, below 45% of the smallest node
+#     spacing. The command converts it to the solver unit itself (reads one node coordinate with *GET),
+#     because Mechanical can solve in mm while the API coordinates are in m.
+#     (Earlier tolerance loops never made a 2nd pass: every report showed 'CPCYC passes: 1'.)
+#   - Add command: creates the node Name Selection Cyclic_Faces_N and a snippet with ONLY standard
+#     commands (CMSEL, CSYS, CPCYC loop). Nothing extra is written to solve.out; MAPDL prints its own
+#     "COUPLING DIRECT ... USED FOR NODES a b" lines.
+#   - Verify with solver: runs the solver up to the commands (temporary /EXIT snippet) and reads only
+#     those MAPDL lines: couples = nodes / 2, no node twice, all NS nodes coupled, same partner as geometry.
+#   - Problem nodes: selected in the graphics window + Named Selection CC_Problem_Nodes.
+# ============================================================
+
+import os
+import re
+import math
+import clr
+clr.AddReference("System.Windows.Forms")
+clr.AddReference("System.Drawing")
+import System
+from System.Windows.Forms import (Form, Label, ComboBox, ComboBoxStyle, Button, TextBox, ScrollBars, Panel,
+                                  GroupBox, RadioButton, CheckBox, FlatStyle, FormStartPosition, FormBorderStyle,
+                                  Cursors, Clipboard, Application)
+from System.Drawing import Size, Point, Font, FontStyle, Color, ContentAlignment, SystemColors
+from System.IO import File, FileStream, FileMode, FileAccess, FileShare, StreamReader
+from System import DateTime
+
+TITLE = "Cyclic Couple Setup (clean 4)"
+SNIP_PREFIX = "Cyclic Couple_"
+NS_PREFIX = "Cyclic_Couple_Nodes_"
+DOFS = ("UX", "UY", "UZ")
+ACCEPT_FRAC = 0.40          # pair accepted if distance <= 40% of the local node spacing
+LOOSE_FRAC = 0.05           # info only
+STOP_SNIP = "CC_TEMP_STOP (delete if left over)"
+STOP_MARK = "CYCCLEAN_STOP_MARK"
+PROBLEM_NS = "CC_Problem_Nodes"
+
+FONT = Font("Segoe UI", 9)
+FONT_B = Font("Segoe UI", 9, FontStyle.Bold)
+FONT_S = Font("Segoe UI", 8.5)
+FONT_HDR = Font("Segoe UI", 9, FontStyle.Bold)
+FONT_MONO = Font("Consolas", 9)
+BLUE = Color.FromArgb(0, 102, 204)
+GREEN = Color.FromArgb(34, 139, 84)
+RED = Color.FromArgb(198, 52, 52)
+TILE_BG = Color.FromArgb(240, 242, 245)
+FORM_W = 420
+GRP_W = 396
+
+# ------------------------------------------------------------
+# Small helpers
+# ------------------------------------------------------------
+def vec3(v):
+    if v is None:
+        return None
+    try:
+        return (float(v.X), float(v.Y), float(v.Z))
+    except:
+        pass
+    try:
+        out = []
+        for q in list(v)[:3]:
+            try:
+                out.append(float(q.Value))
+            except:
+                out.append(float(q))
+        if len(out) == 3:
+            return tuple(out)
+    except:
+        pass
+    return None
+
+
+def first_attr(obj, names):
+    for n in names:
+        try:
+            v = vec3(getattr(obj, n))
+            if v is not None:
+                return v
+        except:
+            pass
+    return None
+
+
+def unit(v):
+    l = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    return (v[0] / l, v[1] / l, v[2] / l) if l > 0 else v
+
+
+def cs_frame(cs):
+    """(origin, ex, ey, ez) of a coordinate system, or raises ValueError."""
+    org = first_attr(cs, ("Origin",))
+    if org is None:
+        try:
+            org = (float(cs.OriginX.Value), float(cs.OriginY.Value), float(cs.OriginZ.Value))
+        except:
+            raise ValueError("coordinate system origin not readable")
+    xa = first_attr(cs, ("XAxis", "XAxisData"))
+    za = first_attr(cs, ("ZAxis", "ZAxisData"))
+    if xa is None or za is None:
+        raise ValueError("coordinate system axes not readable")
+    ez = unit(za)
+    ex = unit(xa)
+    d = ex[0] * ez[0] + ex[1] * ez[1] + ex[2] * ez[2]
+    ex = unit((ex[0] - d * ez[0], ex[1] - d * ez[1], ex[2] - d * ez[2]))
+    ey = (ez[1] * ex[2] - ez[2] * ex[1], ez[2] * ex[0] - ez[0] * ex[2], ez[0] * ex[1] - ez[1] * ex[0])
+    return org, ex, ey, ez
+
+
+def local_xyz(p, o, ex, ey, ez):
+    v = (p[0] - o[0], p[1] - o[1], p[2] - o[2])
+    return (v[0] * ex[0] + v[1] * ex[1] + v[2] * ex[2],
+            v[0] * ey[0] + v[1] * ey[1] + v[2] * ey[2],
+            v[0] * ez[0] + v[1] * ez[1] + v[2] * ez[2])
+
+
+def apdl_name(cs):
+    for a in ("ApdlName", "APDLName", "APDL_Name"):
+        try:
+            v = getattr(cs, a)
+            return a, ("" if v is None else str(v).strip())
+        except:
+            pass
+    return None, ""
+
+
+def ensure_apdl_name(cs):
+    """Returns the APDL name of the CS; sets 'CYC_CS' if it is empty. Raises ValueError if impossible."""
+    a, v = apdl_name(cs)
+    if v:
+        return v
+    if a is None:
+        raise ValueError("the coordinate system has no 'APDL Name' property")
+    try:
+        setattr(cs, a, "CYC_CS")
+        a2, v2 = apdl_name(cs)
+        if v2:
+            return v2
+    except:
+        pass
+    raise ValueError("please enter an 'APDL Name' in the properties of the coordinate system")
+
+
+def fmt(x):
+    return ("%.6f" % x).rstrip("0").rstrip(".")
+
+
+def get_mesh(analysis):
+    try:
+        return analysis.MeshData
+    except:
+        return Model.Analyses[0].MeshData
+
+
+def cylindrical_systems():
+    out = []
+    try:
+        for cs in Model.CoordinateSystems.Children:
+            try:
+                if str(cs.Name).startswith("Global"):
+                    continue
+                if "cylind" not in str(cs.Type).lower():
+                    continue
+            except:
+                pass
+            out.append(cs)
+    except:
+        pass
+    return out
+
+
+def snippets_of(analysis):
+    out = []
+    try:
+        for ch in analysis.Children:
+            try:
+                if "CommandSnippet" in ch.GetType().ToString():
+                    out.append(ch)
+            except:
+                pass
+    except:
+        pass
+    return out
+
+
+def snippet_text(sn):
+    for a in ("Input", "Text"):
+        try:
+            return str(getattr(sn, a))
+        except:
+            pass
+    return ""
+
+
+def is_suppressed(sn):
+    try:
+        return bool(sn.Suppressed)
+    except:
+        return False
+
+
+_RX_COUPLE_CMD = re.compile(r"^\s*(CPCYC|CP|CPNGEN|CE|CERIG|CEINTF)\s*,", re.I | re.M)
+
+
+def other_coupling_snippets(analysis):
+    """Active snippets (not made by this tool) that contain coupling / constraint commands."""
+    out = []
+    for sn in snippets_of(analysis):
+        if is_suppressed(sn) or str(sn.Name).startswith(SNIP_PREFIX) or str(sn.Name) == STOP_SNIP:
+            continue
+        cmds = sorted(set(m.upper() for m in _RX_COUPLE_CMD.findall(snippet_text(sn))))
+        if cmds:
+            out.append((str(sn.Name), cmds))
+    return out
+
+
+def our_snippets(analysis, active_only=True):
+    return [sn for sn in snippets_of(analysis)
+            if str(sn.Name).startswith(SNIP_PREFIX) and not (active_only and is_suppressed(sn))]
+
+
+def next_tag(analysis):
+    used = set()
+    for sn in snippets_of(analysis):
+        m = re.match(re.escape(SNIP_PREFIX) + r"(\d+)$", str(sn.Name))
+        if m:
+            used.add(int(m.group(1)))
+    k = 1
+    while k in used:
+        k += 1
+    return k
+
+
+def to_id_list(ids):
+    ids = sorted(int(i) for i in ids)
+    convs = [lambda x: x]
+    try:
+        convs.append(lambda x: System.Array[int](x))
+    except:
+        pass
+    try:
+        from System.Collections.Generic import List
+        convs.append(lambda x: List[int](x))
+    except:
+        pass
+    return ids, convs
+
+
+def select_nodes(ids):
+    ids, convs = to_id_list(ids)
+    if not ids:
+        return False
+    for c in convs:
+        try:
+            si = ExtAPI.SelectionManager.CreateSelectionInfo(SelectionTypeEnum.MeshNodes)
+            si.Ids = c(ids)
+            ExtAPI.SelectionManager.NewSelection(si)
+            return True
+        except:
+            pass
+    return False
+
+
+def make_node_ns(ids, name):
+    ids, convs = to_id_list(ids)
+    try:
+        for ch in list(Model.NamedSelections.Children):
+            try:
+                if str(ch.Name) == name:
+                    ch.Delete()
+            except:
+                pass
+    except:
+        pass
+    ns = Model.AddNamedSelection()
+    ns.Name = name
+    for c in convs:
+        try:
+            si = ExtAPI.SelectionManager.CreateSelectionInfo(SelectionTypeEnum.MeshNodes)
+            si.Ids = c(ids)
+            ns.Location = si
+            if len(list(ns.Location.Ids)) == len(ids):
+                return True
+        except:
+            pass
+    try:
+        ns.Delete()
+    except:
+        pass
+    return False
+
+
+def show_nodes_in_model(ids):
+    if not ids:
+        return "No nodes to show."
+    ok_ns = False
+    try:
+        ok_ns = make_node_ns(ids, PROBLEM_NS)
+    except:
+        ok_ns = False
+    ok_sel = select_nodes(ids)
+    parts = []
+    if ok_sel:
+        parts.append("selected in the graphics window")
+    if ok_ns:
+        parts.append("Named Selection '" + PROBLEM_NS + "' created")
+    if not parts:
+        return "The nodes could not be shown automatically. Ids: " + ", ".join(str(i) for i in sorted(ids)[:50])
+    return "{} nodes: {}.".format(len(ids), " and ".join(parts))
+
+
+# ------------------------------------------------------------
+# Graphics selection -> nodes
+# ------------------------------------------------------------
+def nodes_from_selection(analysis):
+    """Returns (node_id_set, description). Raises ValueError."""
+    sel = ExtAPI.SelectionManager.CurrentSelection
+    ids = list(sel.Ids) if sel is not None else []
+    if not ids:
+        raise ValueError("nothing is selected in the graphics window")
+    stype = str(sel.SelectionType)
+    if "Node" in stype:
+        return set(int(i) for i in ids), "{} mesh nodes".format(len(ids))
+    if "Geometry" not in stype:
+        raise ValueError("select faces (or mesh nodes), not '" + stype + "'")
+    try:
+        for ent in list(sel.Entities):
+            tn = str(ent.GetType().Name).lower()
+            if tn and "face" not in tn:
+                raise ValueError("only faces can be used - the selection contains '" + tn + "'")
+    except ValueError:
+        raise
+    except:
+        pass
+    mesh = get_mesh(analysis)
+    nodes = set()
+    for rid in ids:
+        try:
+            for n in mesh.MeshRegionById(rid).NodeIds:
+                nodes.add(int(n))
+        except:
+            pass
+    if not nodes:
+        raise ValueError("no mesh nodes on the selected faces (generate the mesh first)")
+    return nodes, "{} face{}, {} nodes".format(len(ids), "" if len(ids) == 1 else "s", len(nodes))
+
+
+# ------------------------------------------------------------
+# Nearest-neighbour grid (works for any local mesh density)
+# ------------------------------------------------------------
+class Grid(object):
+    def __init__(self, items, h):
+        self.h = h if h > 0 else 1.0
+        self.cells = {}
+        self.pts = {}
+        self._shell = {}
+        for i, p in items:
+            self.pts[i] = p
+            self.cells.setdefault(self.key(p), []).append(i)
+
+    def key(self, p):
+        return tuple(int(math.floor(x / self.h)) for x in p)
+
+    def shell(self, r, dim):
+        k = (r, dim)
+        if k not in self._shell:
+            rng = range(-r, r + 1)
+            if dim == 2:
+                offs = [(a, b) for a in rng for b in rng if max(abs(a), abs(b)) == r]
+            else:
+                offs = [(a, b, c) for a in rng for b in rng for c in rng if max(abs(a), abs(b), abs(c)) == r]
+            self._shell[k] = offs
+        return self._shell[k]
+
+    def nearest(self, p, skip=None, max_ring=40, min_d=-1.0):
+        """Nearest point to p. skip: one id or a set of ids to ignore; points closer than min_d are ignored."""
+        k = self.key(p)
+        dim = len(p)
+        best, bd = None, None
+        md2 = min_d * min_d if min_d > 0 else -1.0
+        for r in range(0, max_ring + 1):
+            for off in self.shell(r, dim):
+                c = tuple(k[i] + off[i] for i in range(dim))
+                for j in self.cells.get(c, ()):
+                    if skip is not None and (j == skip or (isinstance(skip, set) and j in skip)):
+                        continue
+                    q = self.pts[j]
+                    d = 0.0
+                    for i in range(dim):
+                        d += (p[i] - q[i]) * (p[i] - q[i])
+                    if d <= md2:
+                        continue
+                    if bd is None or d < bd:
+                        best, bd = j, d
+            if bd is not None and bd <= (r * self.h) * (r * self.h):
+                break
+        return best, (math.sqrt(bd) if bd is not None else None)
+
+
+def cell_size(points, dim):
+    n = len(points)
+    if n < 2:
+        return 1.0
+    lo = [min(p[i] for p in points) for i in range(dim)]
+    hi = [max(p[i] for p in points) for i in range(dim)]
+    ext = max(hi[i] - lo[i] for i in range(dim))
+    return max(ext / math.sqrt(n), 1e-12)
+
+
+# ------------------------------------------------------------
+# Pairing
+# ------------------------------------------------------------
+def split_sides(theta_by_id):
+    """Two clusters by the two biggest angular gaps. Returns (ids_a, mean_a, ids_b, mean_b) or None."""
+    s = sorted((t, i) for i, t in theta_by_id.items())
+    n = len(s)
+    if n < 2:
+        return None
+    gaps = sorted((((s[(j + 1) % n][0] - s[j][0]) % 360.0), j) for j in range(n))[-2:]
+    j1, j2 = sorted([gaps[0][1], gaps[1][1]])
+    A = s[j1 + 1:j2 + 1]
+    B = s[j2 + 1:] + [(t + 360.0, i) for (t, i) in s[:j1 + 1]]
+    if not A or not B:
+        return None
+    ma = sum(t for t, i in A) / len(A)
+    mb = sum(t for t, i in B) / len(B)
+    spread = (max(t for t, i in A) - min(t for t, i in A)) + (max(t for t, i in B) - min(t for t, i in B))
+    return [i for t, i in A], ma, [i for t, i in B], mb, spread
+
+
+def pair_nodes(analysis, cs, node_ids, angle_user=None):
+    """Geometric pairing. Returns a result dictionary. Raises ValueError."""
+    mesh = get_mesh(analysis)
+    o0, ex, ey, ez = cs_frame(cs)
+    pts = {}
+    for n in node_ids:
+        try:
+            nd = mesh.NodeById(n)
+            pts[int(n)] = (float(nd.X), float(nd.Y), float(nd.Z))
+        except:
+            pass
+    if len(pts) < 4:
+        raise ValueError("too few node coordinates could be read ({})".format(len(pts)))
+
+    # origin unit may differ from the mesh unit: take the scale with the smallest theta spread
+    best = None
+    origin_zero = all(abs(c) < 1e-12 for c in o0)
+    for k in ((1.0,) if origin_zero else (1.0, 1000.0, 0.001, 25.4, 1.0 / 25.4, 10.0, 0.1)):
+        o = (o0[0] * k, o0[1] * k, o0[2] * k)
+        th = {}
+        for n, p in pts.items():
+            x, y, z = local_xyz(p, o, ex, ey, ez)
+            th[n] = math.degrees(math.atan2(y, x)) % 360.0
+        sp = split_sides(th)
+        if sp is not None and (best is None or sp[4] < best[0]):
+            best = (sp[4], o, sp)
+    if best is None:
+        raise ValueError("the nodes could not be split into two sector sides")
+    o = best[1]
+    ids_a, ma, ids_b, mb, spread = best[2]
+    gap = (mb - ma) % 360.0
+    if gap > 180.0:
+        ids_a, ids_b = ids_b, ids_a
+        gap = 360.0 - gap
+
+    loc = {}
+    for n, p in pts.items():
+        x, y, z = local_xyz(p, o, ex, ey, ez)
+        loc[n] = (math.sqrt(x * x + y * y), math.degrees(math.atan2(y, x)) % 360.0, z, x, y)
+
+    # sector angle: median theta difference of (r, z) neighbours (also fine for non-planar faces)
+    rz_b = [(n, (loc[n][0], loc[n][2])) for n in ids_b]
+    g2 = Grid(rz_b, cell_size([p for n, p in rz_b], 2))
+    step = max(1, len(ids_a) // 400)
+    dth = []
+    for n in ids_a[::step]:
+        m, d = g2.nearest((loc[n][0], loc[n][2]))
+        if m is not None:
+            dth.append((loc[m][1] - loc[n][1]) % 360.0)
+    dth.sort()
+    ang_det = dth[len(dth) // 2] if dth else gap
+    ang = ang_det if angle_user is None else float(angle_user)
+
+    # rotate side A by +ang about the CS z axis, find nearest node on side B
+    c, s = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+    xyz_b = [(n, pts[n]) for n in ids_b]
+    g3 = Grid(xyz_b, cell_size([p for n, p in xyz_b], 3))
+    rmax = max(loc[n][0] for n in pts)
+    tiny = 1e-9 * rmax
+    spacing, dup_b = {}, 0
+    for n in ids_b:
+        m, d = g3.nearest(pts[n], skip=n, min_d=tiny)   # coincident duplicates are not the spacing
+        spacing[n] = d if d else 0.0
+        m0, d0 = g3.nearest(pts[n], skip=n)
+        if d0 is not None and d0 <= tiny:
+            dup_b += 1
+    cand = []
+    targets = {}
+    for n in ids_a:
+        r_, t_, z_, x_, y_ = loc[n]
+        x2, y2 = x_ * c - y_ * s, x_ * s + y_ * c
+        q = (o[0] + x2 * ex[0] + y2 * ey[0] + z_ * ez[0],
+             o[1] + x2 * ex[1] + y2 * ey[1] + z_ * ez[1],
+             o[2] + x2 * ex[2] + y2 * ey[2] + z_ * ez[2])
+        targets[n] = q
+        m, d = g3.nearest(q)
+        cand.append((d if d is not None else 1e300, n, m))
+    cand.sort()
+    pairs, used, rejected = [], set(), []
+    for d, a, b in cand:
+        if b is not None and b in used:
+            b, d = g3.nearest(targets[a], skip=used)   # partner taken (coincident nodes): next free one
+            d = d if d is not None else 1e300
+        lim = max(tiny, ACCEPT_FRAC * spacing.get(b, 0.0))
+        if b is None or d > lim:
+            rejected.append((a, b, d))
+            continue
+        used.add(b)
+        pairs.append((a, b, d, d / spacing[b] if spacing.get(b) else 0.0))
+    paired_a = set(p[0] for p in pairs)
+    un_a = sorted(n for n in ids_a if n not in paired_a)
+    un_b = sorted(n for n in ids_b if n not in used)
+    pairs.sort()
+    return {"pairs": pairs, "un_a": un_a, "un_b": un_b, "n_a": len(ids_a), "n_b": len(ids_b),
+            "angle": ang, "angle_det": ang_det, "theta_a": ma % 360.0, "spread": spread,
+            "rejected": rejected, "n": len(pts), "dup_b": dup_b, "rmax": rmax}
+
+
+def pairing_text(res):
+    L = []
+    P = res["pairs"]
+    L.append("Nodes: {}   (side A: {}, side B: {})".format(res["n"], res["n_a"], res["n_b"]))
+    L.append("Sector angle: detected {} deg, used {} deg".format(fmt(res["angle_det"]), fmt(res["angle"])))
+    L.append("Pairs: {}   ->  {} x 2 = {} of {} nodes".format(len(P), len(P), 2 * len(P), res["n"]))
+    if res.get("dup_b"):
+        L.append("Info: {} nodes on side B have a coincident twin (body boundary without shared nodes).".format(res["dup_b"]))
+    if P:
+        L.append("Largest pair distance: {:.3g}  ({:.1f}% of the local node spacing)".format(
+            max(p[2] for p in P), 100.0 * max(p[3] for p in P)))
+    un = res["un_a"] + res["un_b"]
+    if un:
+        L.append("UNMATCHED NODES: {}: {}{}".format(len(un), ", ".join(str(i) for i in un[:40]),
+                                                   " ..." if len(un) > 40 else ""))
+    return "\r\n".join(L)
+
+
+# ------------------------------------------------------------
+# Name Selections
+# ------------------------------------------------------------
+def name_selections():
+    out = []
+    try:
+        for obj in Model.NamedSelections.GetChildren(DataModelObjectCategory.NamedSelection, True):
+            out.append(obj)
+    except:
+        pass
+    return out
+
+
+def nodes_of_ns(ns, analysis):
+    sel = ns.Location
+    ids = list(sel.Ids)
+    if "Node" in str(sel.SelectionType):
+        return set(int(i) for i in ids)
+    mesh = get_mesh(analysis)
+    nodes = set()
+    for rid in ids:
+        try:
+            for n in mesh.MeshRegionById(rid).NodeIds:
+                nodes.add(int(n))
+        except:
+            pass
+    return nodes
+
+
+# ------------------------------------------------------------
+# APDL - only CPCYC; MAPDL prints its own "COUPLING DIRECT ... USED FOR NODES a b" lines
+# ------------------------------------------------------------
+def tolerance_ladder(res):
+    """Small -> large tolerances (model length units). The largest one just covers the largest geometric
+    pair distance and stays below 45% of the smallest local node spacing (no wrong partner)."""
+    P = res["pairs"]
+    rmax = res.get("rmax") or 1.0
+    dmax = max([p[2] for p in P] or [0.0])
+    sp = [p[2] / p[3] for p in P if p[3] > 0]
+    smin = min(sp) if sp else None
+    top = max(2.0 * dmax, 1e-6 * rmax)
+    if smin:
+        top = min(top, 0.45 * smin)
+    top = max(top, 1.05 * dmax, 1e-9 * rmax)
+    t = 1e-8 * rmax
+    out = []
+    while t < top * 0.999:
+        out.append(t)
+        t *= 10.0
+    out.append(top)
+    return out
+
+
+def make_apdl(ns_name, cs_name, angle, tol, ref):
+    """ref = (node_id, axis, value_in_python_units): MAPDL reads the same coordinate in its own unit,
+    so the tolerance is converted to the solver unit (Mechanical may solve in mm while the API gives m)."""
+    nid, axis, val = ref
+    L = []
+    A = L.append
+    A("! Cyclic couple: " + ns_name + "  (" + TITLE + ")")
+    A("! One CPCYC with a tolerance in solver units: covers the largest pair distance, below 45% of the node spacing.")
+    A("/PREP7")
+    A("CSYS,0")
+    A("*GET,CC_X,NODE,%d,LOC,%s" % (nid, axis))
+    A("CC_F=CC_X/(%.10E)" % val)
+    A("CC_T=%.6E*CC_F" % tol)
+    A("CMSEL,S,%s,NODE" % ns_name)
+    A("CSYS,%s" % cs_name)
+    A("CPCYC,ALL,CC_T,%s,0,%s" % (cs_name, fmt(angle)))
+    A("CSYS,0")
+    A("ALLSEL")
+    A("/SOLU")
+    return "\n".join(L)
+
+
+def reference_node(analysis, nodes):
+    """Node with the largest absolute global coordinate: (id, 'X'|'Y'|'Z', value)."""
+    mesh = get_mesh(analysis)
+    best = None
+    for n in nodes:
+        try:
+            nd = mesh.NodeById(n)
+            for ax, v in (("X", nd.X), ("Y", nd.Y), ("Z", nd.Z)):
+                v = float(v)
+                if best is None or abs(v) > abs(best[2]):
+                    best = (int(n), ax, v)
+        except:
+            pass
+    if best is None or abs(best[2]) < 1e-30:
+        raise ValueError("no reference coordinate for the unit conversion")
+    return best
+
+
+_RX_SN_NS = re.compile(r"^\s*CMSEL\s*,\s*S\s*,\s*([^,\s]+)", re.I | re.M)
+_RX_SN_CP = re.compile(r"^\s*CPCYC\s*,([^\r\n]*)", re.I | re.M)
+
+
+def snippet_info(text):
+    """(ns_name, angle_text) of a couple snippet (last CMSEL before CPCYC)."""
+    m = _RX_SN_CP.search(text or "")
+    if not m:
+        return None, ""
+    ns = None
+    for mm in _RX_SN_NS.finditer(text[:m.start()]):
+        if not mm.group(1).upper().startswith("CC_"):
+            ns = mm.group(1)
+    parts = [x.strip() for x in m.group(1).split(",")]
+    ang = parts[4] if len(parts) > 4 else ""
+    return ns, ang
+
+
+def couple_snippets(analysis):
+    out = []
+    for sn in snippets_of(analysis):
+        if is_suppressed(sn) or str(sn.Name) == STOP_SNIP:
+            continue
+        ns, ang = snippet_info(snippet_text(sn))
+        if ns:
+            out.append((sn, ns, ang))
+    return out
+
+
+def find_ns(name):
+    for o in name_selections():
+        if str(o.Name).upper() == str(name).upper():
+            return o
+    return None
+
+
+def free_ns_name():
+    used = set(str(o.Name).upper() for o in name_selections())
+    k = 1
+    while ("CYCLIC_FACES_%d" % k) in used:
+        k += 1
+    return "Cyclic_Faces_%d" % k
+
+
+# ------------------------------------------------------------
+# solve.out (only MAPDL's own lines are read)
+# ------------------------------------------------------------
+_RX_SELCOMP = re.compile(r"SELECT\s+COMPONENT\s*(\S*)", re.I)
+_RX_COUPLING = re.compile(r"COUPLING\s+DIRECT\s+\S+\s+USED\s+FOR\s+NODES\s+(.*)$", re.I)
+_RX_HDR = re.compile(r"COUPLE\s+OFFSET\s+NODES.*TOLERANCE\s*=\s*(\S+)", re.I)
+
+
+def solve_out_path(analysis):
+    for obj in (analysis, getattr(analysis, "Solution", None)):
+        try:
+            p = os.path.join(str(obj.WorkingDir), "solve.out")
+            if os.path.isfile(p):
+                return p
+        except:
+            pass
+    return None
+
+
+def read_lines(path):
+    fs = FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+    sr = StreamReader(fs)
+    try:
+        return sr.ReadToEnd().splitlines()
+    finally:
+        sr.Close()
+        fs.Close()
+
+
+def parse_solve_out(lines):
+    """{COMPONENT_NAME: {"pairs": [(a, b)], "tols": [..], "bad": [lines]}} from MAPDL's own output."""
+    out = {}
+    cur = None
+    expect = False
+    for ln in lines:
+        if expect:
+            t = ln.strip()
+            if t:
+                cur = out.setdefault(t.split()[0].upper(), {"pairs": [], "tols": [], "bad": []})
+                expect = False
+            continue
+        m = _RX_SELCOMP.search(ln)
+        if m:
+            if m.group(1):
+                cur = out.setdefault(m.group(1).upper(), {"pairs": [], "tols": [], "bad": []})
+            else:
+                expect = True
+            continue
+        if cur is None:
+            continue
+        m = _RX_HDR.search(ln)
+        if m:
+            cur["tols"].append(m.group(1))
+            continue
+        m = _RX_COUPLING.search(ln)
+        if m:
+            nodes = [int(x) for x in re.findall(r"\d+", m.group(1))]
+            if len(nodes) == 2 and nodes[0] != nodes[1]:
+                cur["pairs"].append((nodes[0], nodes[1]))
+            else:
+                cur["bad"].append(ln.strip()[:100])
+    return out
+
+
+def section_card(analysis, cs, sn, ns_name, ang, sec):
+    card = {"name": str(sn.Name), "rows": [], "ok": True, "missing": [], "sample": []}
+    nso = find_ns(ns_name)
+    ns_nodes = nodes_of_ns(nso, analysis) if nso is not None else set()
+    card["rows"].append(("Name Selection", nso is not None, "{} ({} nodes)".format(ns_name, len(ns_nodes))))
+    if sec is None:
+        card["rows"].append(("Couple lines in solve.out", False, "none - the command did not couple anything"))
+        card["ok"] = False
+        card["missing"] = sorted(ns_nodes)
+        return card
+    P = sec["pairs"]
+    used = {}
+    for a, b in P:
+        used[a] = used.get(a, 0) + 1
+        used[b] = used.get(b, 0) + 1
+    twice = sorted(n for n, k in used.items() if k > 1)
+    coupled = set(used)
+    missing = sorted(ns_nodes - coupled)
+    extra = sorted(coupled - ns_nodes)
+    card["rows"].append(("CPCYC passes (tolerances)", None, "{}: {}".format(len(sec["tols"]), ", ".join(sec["tols"][:8]))))
+    card["rows"].append(("Couples = nodes / 2", 2 * len(P) == len(ns_nodes),
+                         "{} x 2 = {}  (nodes {})".format(len(P), 2 * len(P), len(ns_nodes))))
+    card["rows"].append(("No node used twice", not twice, "{} nodes".format(len(twice)) if twice else "OK"))
+    card["rows"].append(("All NS nodes coupled", not missing, "{} missing".format(len(missing)) if missing else "all"))
+    if extra:
+        card["rows"].append(("Only NS nodes coupled", False, "{} extra".format(len(extra))))
+    if sec["bad"]:
+        card["rows"].append(("Couple lines with 2 nodes", False, "{} other lines".format(len(sec["bad"]))))
+        card["sample"] = sec["bad"][:8]
+    if cs is not None and ns_nodes:
+        try:
+            g = pair_nodes(analysis, cs, ns_nodes, None)
+            geo = set(tuple(sorted((p[0], p[1]))) for p in g["pairs"])
+            mine = set(tuple(sorted(p)) for p in P)
+            diff = len(mine - geo)
+            card["rows"].append(("Same partner as geometry", diff == 0, "{} differ".format(diff) if diff else "all"))
+        except Exception as ex:
+            card["rows"].append(("Same partner as geometry", None, str(ex)[:60]))
+    card["ok"] = all(r[1] is not False for r in card["rows"])
+    card["missing"] = sorted(set(missing) | set(twice) | set(extra))
+    return card
+
+
+def verify_result(analysis, cs, path):
+    lines = read_lines(path)
+    secs = parse_solve_out(lines)
+    cards, problems = [], set()
+    for sn, ns_name, ang in couple_snippets(analysis):
+        c = section_card(analysis, cs, sn, ns_name, ang, secs.get(ns_name.upper()))
+        cards.append(c)
+        problems.update(c["missing"])
+    warn = []
+    for i, ln in enumerate(lines):
+        u = ln.upper()
+        if "*** WARNING" in u or "*** ERROR" in u:
+            txt = " ".join(x.strip() for x in lines[i:i + 4])
+            if re.search(r"COUPL|CPCYC|CONSTRAINT EQ|DEGREE OF FREEDOM", txt, re.I):
+                warn.append((i + 1, txt[:220]))
+    return {"cards": cards, "problems": sorted(problems), "warn": warn, "other": [], "path": path,
+            "mtime": str(File.GetLastWriteTime(path)), "ok": bool(cards) and all(c["ok"] for c in cards)}
+
+
+def check_result(analysis, cs):
+    """Geometric check of the existing couple commands (no solver)."""
+    cards, problems = [], set()
+    for sn, ns_name, ang in couple_snippets(analysis):
+        card = {"name": str(sn.Name), "rows": [], "ok": True, "missing": [], "sample": []}
+        nso = find_ns(ns_name)
+        nodes = nodes_of_ns(nso, analysis) if nso is not None else set()
+        card["rows"].append(("Name Selection", nso is not None and bool(nodes),
+                             "{} ({} nodes)".format(ns_name, len(nodes))))
+        if nodes and cs is not None:
+            try:
+                g = pair_nodes(analysis, cs, nodes, None)
+                un = g["un_a"] + g["un_b"]
+                card["rows"].append(("Every node has a partner", not un, "{} without".format(len(un)) if un else "all"))
+                card["rows"].append(("Pairs x 2 = nodes", 2 * len(g["pairs"]) == len(nodes),
+                                     "{} x 2 = {}".format(len(g["pairs"]), 2 * len(g["pairs"]))))
+                try:
+                    a_ok = abs(float(ang) - g["angle"]) < 1e-4
+                    card["rows"].append(("Angle in command", a_ok, "{} vs detected {}".format(ang, fmt(g["angle"]))))
+                except:
+                    card["rows"].append(("Angle in command", None, ang))
+                card["missing"] = un
+                problems.update(un)
+            except Exception as ex:
+                card["rows"].append(("Geometric pairing", False, str(ex)[:60]))
+        card["ok"] = all(r[1] is not False for r in card["rows"])
+        cards.append(card)
+    return {"cards": cards, "problems": sorted(problems), "warn": [], "other": [], "path": None, "mtime": None,
+            "ok": bool(cards) and all(c["ok"] for c in cards)}
+
+
+def result_text(res, head):
+    L = list(head)
+    for c in res["cards"]:
+        L.append("")
+        L.append("{}  ->  {}".format(c["name"], "PASS" if c["ok"] else "FAIL"))
+        for lab, st, det in c["rows"]:
+            tag = "n/a " if st is None else ("OK  " if st else "FAIL")
+            L.append("  [{}] {:<38} {}".format(tag, lab, det))
+        if c["missing"]:
+            L.append("  problem nodes ({}): {}".format(len(c["missing"]), c["missing"][:200]))
+        if c["sample"]:
+            L.append("  MAPDL CPLIST output (first lines):")
+            for x in c["sample"]:
+                L.append("    " + x)
+    if res["other"]:
+        L.append("")
+        L.append("Other active snippets with coupling commands (run in tree order):")
+        for nm, cmds in res["other"]:
+            L.append("  {}  ({})".format(nm, ", ".join(cmds)))
+    if res["warn"]:
+        L.append("")
+        L.append("Coupling related warnings / errors in solve.out: {}".format(len(res["warn"])))
+        for i, t in res["warn"][:10]:
+            L.append("  line {}: {}".format(i, t))
+    L.append("")
+    L.append("OVERALL: " + ("ALL PASS" if res["ok"] else "CHECK FAILED"))
+    return "\r\n".join(L)
+
+
+def run_until_commands(analysis):
+    """Runs the solver with a temporary /EXIT snippet (stops right after the commands). Returns message."""
+    for sn in snippets_of(analysis):
+        if str(sn.Name) == STOP_SNIP:
+            try:
+                sn.Delete()
+            except:
+                pass
+    stop = analysis.AddCommandSnippet()
+    stop.Name = STOP_SNIP
+    stop.Input = "/EXIT,NOSAVE\n"
+    try:
+        from Ansys.Mechanical.DataModel.Enums import SequenceSelectionType
+        stop.StepSelectionMode = SequenceSelectionType.ByNumber
+        stop.StepNumber = 1
+    except:
+        pass
+    msg = ""
+    try:
+        try:
+            p = os.path.join(str(analysis.WorkingDir), "solve.out")
+            if os.path.isfile(p):
+                File.Delete(p)
+        except:
+            pass
+        try:
+            analysis.Solution.Solve(True)
+        except Exception as ex:
+            msg = str(ex)
+    finally:
+        try:
+            stop.Delete()
+        except:
+            try:
+                stop.Suppressed = True
+            except:
+                pass
+    return msg
+
+
+# ------------------------------------------------------------
+# UI helpers
+# ------------------------------------------------------------
+def _btn(text, w, h, primary=False):
+    b = Button()
+    b.Text = text
+    b.Font = FONT
+    b.Size = Size(w, h)
+    b.FlatStyle = FlatStyle.Flat
+    if primary:
+        b.BackColor = BLUE
+        b.ForeColor = Color.White
+        b.FlatAppearance.BorderColor = BLUE
+    else:
+        b.BackColor = Color.FromArgb(225, 228, 232)
+        b.FlatAppearance.BorderColor = Color.Silver
+    return b
+
+
+def _label(parent, text, x, y, w, h, font=None, color=None):
+    l = Label()
+    l.Text = text
+    l.Font = font or FONT
+    l.Location = Point(x, y)
+    l.Size = Size(w, h)
+    l.AutoEllipsis = True
+    if color is not None:
+        l.ForeColor = color
+    parent.Controls.Add(l)
+    return l
+
+
+def _group(parent, text, y, h):
+    g = GroupBox()
+    g.Text = text
+    g.Font = FONT_HDR
+    g.Location = Point(12, y)
+    g.Size = Size(GRP_W, h)
+    parent.Controls.Add(g)
+    return g
+
+
+def _combo(parent, x, y, w):
+    c = ComboBox()
+    c.DropDownStyle = ComboBoxStyle.DropDownList
+    c.Font = FONT
+    c.Location = Point(x, y)
+    c.Size = Size(w, 24)
+
+    def _block(s, e):
+        try:
+            e.Handled = True
+        except:
+            pass
+    c.MouseWheel += _block
+    parent.Controls.Add(c)
+    return c
+
+
+# ------------------------------------------------------------
+# Report window (modeless)
+# ------------------------------------------------------------
+class ReportForm(Form):
+    def __init__(self, title, res, full_text):
+        self.Text = title
+        self.StartPosition = FormStartPosition.CenterScreen
+        self.FormBorderStyle = FormBorderStyle.FixedDialog
+        self.MaximizeBox = False
+        self.MinimizeBox = False
+        self.TopMost = True
+        self.ShowInTaskbar = False
+        self.BackColor = Color.White
+        self._full = full_text
+        self._problems = res["problems"]
+        W = 560
+        y = 14
+        ok = res["ok"]
+        top = Panel()
+        top.Location = Point(16, y)
+        top.Size = Size(W - 32, 46)
+        top.BackColor = Color.FromArgb(232, 246, 238) if ok else Color.FromArgb(252, 236, 236)
+        self.Controls.Add(top)
+        _label(top, "ALL PASS" if ok else "CHECK FAILED", 12, 6, 300, 22, Font("Segoe UI", 12, FontStyle.Bold),
+               GREEN if ok else RED)
+        sub = "{} command{}".format(len(res["cards"]), "" if len(res["cards"]) == 1 else "s")
+        if res.get("mtime"):
+            sub += "   |   solve.out " + res["mtime"]
+        _label(top, sub, 12, 27, W - 60, 16, FONT_S, Color.Gray)
+        y += 56
+        if not res["cards"]:
+            _label(self, "No active '" + SNIP_PREFIX + "*' command in this analysis.", 16, y, W - 32, 20)
+            y += 26
+        for c in res["cards"]:
+            h = 30 + 21 * len(c["rows"])
+            card = Panel()
+            card.Location = Point(16, y)
+            card.Size = Size(W - 32, h)
+            card.BackColor = TILE_BG
+            self.Controls.Add(card)
+            _label(card, c["name"], 10, 6, 330, 20, FONT_B)
+            _label(card, "PASS" if c["ok"] else "FAIL", W - 32 - 70, 6, 60, 20, FONT_B, GREEN if c["ok"] else RED)
+            yy = 28
+            for lab, st, det in c["rows"]:
+                mark = u"\u2013" if st is None else (u"\u2713" if st else u"\u2717")
+                col = Color.Gray if st is None else (GREEN if st else RED)
+                _label(card, mark, 12, yy, 18, 20, FONT_B, col)
+                _label(card, lab, 32, yy, 250, 20, FONT_S)
+                _label(card, det, 286, yy, W - 32 - 296, 20, FONT_S, Color.DimGray)
+                yy += 21
+            y += h + 8
+        notes = []
+        if res["other"]:
+            notes.append("Other coupling snippets: " + ", ".join(nm for nm, c_ in res["other"]))
+        if res["warn"]:
+            notes.append("{} coupling warning(s) in solve.out - see Copy details".format(len(res["warn"])))
+        if self._problems:
+            notes.append("{} problem nodes - selected in the model (Named Selection {})".format(
+                len(self._problems), PROBLEM_NS))
+        for t in notes:
+            _label(self, t, 16, y, W - 32, 20, FONT_S, RED if "problem" in t else Color.DimGray)
+            y += 22
+        y += 6
+        bx = W - 16
+        b = _btn("Close", 90, 32, True)
+        bx -= 90
+        b.Location = Point(bx, y)
+        b.Click += lambda s, e: self.Close()
+        self.Controls.Add(b)
+        b = _btn("Copy details", 110, 32)
+        bx -= 118
+        b.Location = Point(bx, y)
+        b.Click += self._copy
+        self.Controls.Add(b)
+        if self._problems:
+            b = _btn("Show problem nodes", 150, 32)
+            bx -= 158
+            b.Location = Point(bx, y)
+            b.Click += self._show
+            self.Controls.Add(b)
+        self.ClientSize = Size(W, y + 46)
+
+    def _copy(self, s, e):
+        try:
+            Clipboard.SetText(self._full)
+        except:
+            pass
+
+    def _show(self, s, e):
+        show_nodes_in_model(self._problems)
+
+
+# ------------------------------------------------------------
+# Main window (same layout as Cyclic Couple Setup)
+# ------------------------------------------------------------
+class CyclicForm(Form):
+    def __init__(self):
+        self.Text = TITLE
+        self.StartPosition = FormStartPosition.CenterScreen
+        self.FormBorderStyle = FormBorderStyle.FixedDialog
+        self.MaximizeBox = False
+        self.MinimizeBox = False
+        self.TopMost = True
+        self.ShowInTaskbar = False
+        self.BackColor = SystemColors.Control
+        self._nodes = None
+        self._src = ""
+        self._res = None
+        self._problem = []
+        W = GRP_W - 20
+        y = 8
+
+        g = _group(self, "Analysis", y, 60)
+        self._analyses = list(Model.Analyses)
+        self._cb_ana = _combo(g, 10, 24, W)
+        for a in self._analyses:
+            try:
+                t = str(a.AnalysisType)
+            except:
+                t = "?"
+            self._cb_ana.Items.Add(str(a.Name) + "  [" + t + "]")
+        if self._analyses:
+            self._cb_ana.SelectedIndex = 0
+        y += 68
+
+        g = _group(self, "Cylindrical Coordinate System", y, 60)
+        self._cs = cylindrical_systems()
+        self._cb_cs = _combo(g, 10, 24, W)
+        for cs in self._cs:
+            a_, v = apdl_name(cs)
+            self._cb_cs.Items.Add(str(cs.Name) + "  [" + (("APDL: " + v) if v else "no APDL Name - will be assigned") + "]")
+        if self._cs:
+            self._cb_cs.SelectedIndex = 0
+        self._cb_cs.SelectedIndexChanged += lambda s, e: self._recheck()
+        y += 68
+
+        g = _group(self, "Sector Angle (Degree)", y, 58)
+        self._chk_auto = CheckBox()
+        self._chk_auto.Text = "Auto-detect angle"
+        self._chk_auto.Font = FONT
+        self._chk_auto.Checked = True
+        self._chk_auto.Location = Point(10, 22)
+        self._chk_auto.Size = Size(150, 22)
+        g.Controls.Add(self._chk_auto)
+        self._tb_ang = TextBox()
+        self._tb_ang.Font = FONT
+        self._tb_ang.Location = Point(170, 21)
+        self._tb_ang.Size = Size(110, 24)
+        self._tb_ang.Text = "auto"
+        self._tb_ang.Enabled = False
+        g.Controls.Add(self._tb_ang)
+        self._chk_auto.CheckedChanged += self._on_auto
+        y += 66
+
+        g = _group(self, "Nodes to couple", y, 262)
+        self._rb_model = RadioButton()
+        self._rb_model.Text = "Select from model (faces of both sides)"
+        self._rb_model.Font = FONT
+        self._rb_model.Checked = True
+        self._rb_model.Location = Point(10, 22)
+        self._rb_model.Size = Size(W, 22)
+        g.Controls.Add(self._rb_model)
+        b = _btn("Apply faces", 110, 28, True)
+        b.Location = Point(28, 48)
+        b.Click += lambda s, e: self._safe(self.on_apply)
+        g.Controls.Add(b)
+        b = _btn("Clear", 70, 28)
+        b.Location = Point(144, 48)
+        b.Click += lambda s, e: self._safe(self.on_clear)
+        g.Controls.Add(b)
+        self._rb_ns = RadioButton()
+        self._rb_ns.Text = "Name Selection"
+        self._rb_ns.Font = FONT
+        self._rb_ns.Location = Point(10, 84)
+        self._rb_ns.Size = Size(130, 22)
+        g.Controls.Add(self._rb_ns)
+        self._ns_objs = name_selections()
+        self._cb_ns = _combo(g, 144, 83, W - 134)
+        for o in self._ns_objs:
+            self._cb_ns.Items.Add(str(o.Name))
+        self._cb_ns.SelectedIndexChanged += lambda s, e: self._safe(self.on_ns)
+        self._rb_ns.CheckedChanged += lambda s, e: self._safe(self.on_source)
+        self._tiles = {}
+        for i, (key, cap) in enumerate((("src", "faces / NS"), ("nodes", "nodes"), ("pairs", "pairs"))):
+            pn = Panel()
+            pn.Location = Point(10 + i * 124, 116)
+            pn.Size = Size(118, 54)
+            pn.BackColor = TILE_BG
+            ln = _label(pn, u"\u2013", 0, 4, 118, 28, Font("Segoe UI", 14))
+            ln.TextAlign = ContentAlignment.MiddleCenter
+            lc = _label(pn, cap, 0, 32, 118, 16, Font("Segoe UI", 8), Color.Gray)
+            lc.TextAlign = ContentAlignment.MiddleCenter
+            g.Controls.Add(pn)
+            self._tiles[key] = (pn, ln)
+        self._lbl_sides = _label(g, "  Sides: -", 10, 178, W, 22, FONT_S, Color.Gray)
+        self._lbl_sides.BackColor = TILE_BG
+        self._lbl_sides.TextAlign = ContentAlignment.MiddleLeft
+        self._lbl_pair = _label(g, "", 10, 206, W - 140, 22, FONT_S)
+        self._lbl_pair.TextAlign = ContentAlignment.MiddleLeft
+        self._b_show = _btn("Show", 60, 24)
+        self._b_show.Font = Font("Segoe UI", 8)
+        self._b_show.Location = Point(W - 124, 205)
+        self._b_show.Visible = False
+        self._b_show.Click += lambda s, e: self._safe(self.on_show)
+        g.Controls.Add(self._b_show)
+        self._b_det = _btn("Details", 60, 24)
+        self._b_det.Font = Font("Segoe UI", 8)
+        self._b_det.Location = Point(W - 58, 205)
+        self._b_det.Visible = False
+        self._b_det.Click += lambda s, e: self._safe(self.on_details)
+        g.Controls.Add(self._b_det)
+        self._lbl_status = _label(g, "Select the cyclic faces of BOTH sector sides, then press Apply faces.",
+                                  10, 232, W, 22, FONT_S, Color.Gray)
+        y += 270
+
+        self._b_check = _btn("Check couples", 120, 34)
+        self._b_check.Location = Point(12, y + 6)
+        self._b_check.Click += lambda s, e: self._safe(self.on_check)
+        self.Controls.Add(self._b_check)
+        self._b_ver = _btn("Verify with solver", 136, 34)
+        self._b_ver.Location = Point(138, y + 6)
+        self._b_ver.Click += lambda s, e: self._safe(self.on_verify)
+        self.Controls.Add(self._b_ver)
+        self._b_add = _btn("Add command", 120, 34, True)
+        self._b_add.Location = Point(FORM_W - 12 - 120, y + 6)
+        self._b_add.Click += lambda s, e: self._safe(self.on_add)
+        self.Controls.Add(self._b_add)
+        self._b_cancel = _btn("Close", 70, 28)
+        self._b_cancel.Location = Point(FORM_W - 12 - 70, y + 48)
+        self._b_cancel.Click += lambda s, e: self.Close()
+        self.Controls.Add(self._b_cancel)
+        self._lbl_foot = _label(self, "", 12, y + 52, FORM_W - 100, 20, FONT_S, Color.Gray)
+        self.ClientSize = Size(FORM_W, y + 84)
+        try:
+            tt = System.Windows.Forms.ToolTip()
+            tt.SetToolTip(self._b_check, "Checks the existing commands geometrically (no solver run).")
+            tt.SetToolTip(self._b_ver, "Runs the solver up to the commands and checks the MAPDL CPLIST listing.")
+            self._tt = tt
+        except:
+            pass
+
+    # --- helpers
+    def _safe(self, fn):
+        self.Cursor = Cursors.WaitCursor
+        try:
+            fn()
+        except ValueError as ex:
+            self._status(str(ex), RED)
+        except Exception as ex:
+            self._status("Unexpected error: " + str(ex), RED)
+        finally:
+            self.Cursor = Cursors.Default
+
+    def _status(self, text, color=None):
+        self._lbl_status.Text = text
+        self._lbl_status.ForeColor = color if color is not None else Color.Gray
+
+    def _tile(self, key, text, ok=None):
+        pn, ln = self._tiles[key]
+        ln.Text = text
+        pn.BackColor = TILE_BG if ok is None else (Color.FromArgb(226, 244, 233) if ok else Color.FromArgb(252, 230, 230))
+
+    def analysis(self):
+        if self._cb_ana.SelectedIndex < 0:
+            raise ValueError("Select an analysis.")
+        return self._analyses[self._cb_ana.SelectedIndex]
+
+    def cs(self):
+        if self._cb_cs.SelectedIndex < 0:
+            raise ValueError("Create a cylindrical coordinate system (Z = rotation axis) first.")
+        return self._cs[self._cb_cs.SelectedIndex]
+
+    def angle_user(self):
+        if self._chk_auto.Checked:
+            return None
+        t = self._tb_ang.Text.strip().replace(",", ".")
+        try:
+            v = float(t)
+        except:
+            raise ValueError("Sector angle is not a number.")
+        if not (0.0 < v < 360.0):
+            raise ValueError("Sector angle must be between 0 and 360.")
+        return v
+
+    def _on_auto(self, s, e):
+        self._tb_ang.Enabled = not self._chk_auto.Checked
+        if self._chk_auto.Checked:
+            self._tb_ang.Text = "auto"
+        elif self._tb_ang.Text == "auto":
+            self._tb_ang.Text = fmt(self._res["angle"]) if self._res else ""
+        self._tb_ang.Leave -= self._on_ang_leave
+        self._tb_ang.Leave += self._on_ang_leave
+        self._recheck()
+
+    def _on_ang_leave(self, s, e):
+        self._recheck()
+
+    def _recheck(self):
+        if self._nodes:
+            self._safe(self._pair)
+
+    # --- nodes to couple
+    def on_apply(self):
+        self._rb_model.Checked = True
+        nodes, desc = nodes_from_selection(self.analysis())
+        self._set_nodes(nodes, desc.split(",")[0], "faces: " + desc)
+
+    def on_ns(self):
+        if not self._rb_ns.Checked or self._cb_ns.SelectedIndex < 0:
+            return
+        o = self._ns_objs[self._cb_ns.SelectedIndex]
+        nodes = nodes_of_ns(o, self.analysis())
+        if not nodes:
+            raise ValueError("No mesh nodes in Name Selection '{}'.".format(o.Name))
+        self._set_nodes(nodes, "NS", "NS " + str(o.Name))
+
+    def on_source(self):
+        if self._rb_ns.Checked:
+            self.on_ns()
+
+    def on_clear(self):
+        self._nodes = None
+        self._res = None
+        self._problem = []
+        for k in self._tiles:
+            self._tile(k, u"\u2013")
+        self._lbl_sides.Text = "  Sides: -"
+        self._lbl_pair.Text = ""
+        self._b_show.Visible = self._b_det.Visible = False
+        self._status("Select the cyclic faces of BOTH sector sides, then press Apply faces.")
+
+    def _set_nodes(self, nodes, src_tile, src_text):
+        self._nodes = nodes
+        self._src = src_text
+        self._tile("src", src_tile.split()[0] if src_tile else "-")
+        self._tile("nodes", str(len(nodes)))
+        self._pair()
+
+    def _pair(self):
+        res = pair_nodes(self.analysis(), self.cs(), self._nodes, self.angle_user())
+        self._res = res
+        self._problem = res["un_a"] + res["un_b"]
+        P = len(res["pairs"])
+        ok = not self._problem
+        self._tile("pairs", str(P), ok)
+        self._lbl_sides.Text = "  Side A: {} nodes   |   Side B: {} nodes   |   angle {} deg".format(
+            res["n_a"], res["n_b"], fmt(res["angle"]))
+        if self._chk_auto.Checked:
+            self._tb_ang.Text = "auto"
+        if ok:
+            self._lbl_pair.Text = u"\u2713 {} pairs = {} nodes, every node has a partner".format(P, 2 * P)
+            self._lbl_pair.ForeColor = GREEN
+            self._status("Ready - press Add command. (" + self._src + ")")
+        else:
+            self._lbl_pair.Text = u"\u2717 {} node{} without a partner".format(
+                len(self._problem), "" if len(self._problem) == 1 else "s")
+            self._lbl_pair.ForeColor = RED
+            self._status("The two sides do not match there - see Show / Details. Add command is blocked.", RED)
+        self._b_show.Visible = self._b_det.Visible = True
+
+    def on_show(self):
+        ids = self._problem
+        if not ids and self._res:
+            ids = [n for p in self._res["pairs"] for n in p[:2]]
+        self._status(show_nodes_in_model(ids))
+
+    def on_details(self):
+        if self._res is None:
+            return
+        txt = pairing_text(self._res)
+        if self._res["pairs"]:
+            txt += "\r\n\r\nFirst pairs (node A - node B, distance):"
+            for p in self._res["pairs"][:30]:
+                txt += "\r\n  {} - {}   d={:.3g}".format(p[0], p[1], p[2])
+        f = ReportForm("Pairing details", {"cards": [], "problems": self._problem, "warn": [], "other": [],
+                                           "ok": not self._problem, "mtime": None}, txt)
+        tb = TextBox()
+        tb.Multiline = True
+        tb.ReadOnly = True
+        tb.ScrollBars = ScrollBars.Both
+        tb.WordWrap = False
+        tb.Font = FONT_MONO
+        tb.Text = txt
+        tb.Location = Point(16, 70)
+        tb.Size = Size(528, 260)
+        f.Controls.Add(tb)
+        for c in f.Controls:
+            if isinstance(c, Button):
+                c.Top = 340
+        f.ClientSize = Size(560, 386)
+        f.Show()
+
+    # --- commands
+    def on_add(self):
+        if not self._nodes or self._res is None:
+            raise ValueError("Apply faces (or choose a Name Selection) first.")
+        res = self._res
+        if self._problem:
+            raise ValueError("Not added: {} nodes have no partner (Show / Details).".format(len(self._problem)))
+        analysis = self.analysis()
+        cs_name = ensure_apdl_name(self.cs())
+        ns_name = free_ns_name()
+        if not make_node_ns(self._nodes, ns_name):
+            raise ValueError("The node Name Selection could not be created.")
+        tol = tolerance_ladder(res)[-1]
+        ref = reference_node(analysis, self._nodes)
+        sn = analysis.AddCommandSnippet()
+        sn.Name = SNIP_PREFIX + ns_name
+        sn.Input = make_apdl(ns_name, cs_name, res["angle"], tol, ref)
+        msg = "Added '{}': NS {} ({} nodes), tolerance {:.3g} (model units, converted to solver units).".format(
+            sn.Name, ns_name, len(self._nodes), tol)
+        old = [str(s_.Name) for s_, n_, a_ in couple_snippets(analysis)
+               if str(s_.Name) != str(sn.Name) and n_.upper() != ns_name.upper()]
+        if old:
+            self._lbl_foot.Text = "Other couple commands active: " + ", ".join(old)
+            self._lbl_foot.ForeColor = Color.DimGray
+        self.on_clear()
+        self._status(msg, GREEN)
+
+    def on_check(self):
+        analysis = self.analysis()
+        cs = None
+        try:
+            cs = self.cs()
+        except:
+            pass
+        res = check_result(analysis, cs)
+        txt = result_text(res, ["Check couples (geometry, no solver run)", "Analysis: " + str(analysis.Name)])
+        if res["problems"]:
+            show_nodes_in_model(res["problems"])
+        ReportForm("Check couples", res, txt).Show()
+
+    def on_verify(self):
+        analysis = self.analysis()
+        if not couple_snippets(analysis):
+            raise ValueError("No active couple (CPCYC) command in this analysis - add one first.")
+        self._status("Solver running (stops right after the commands; Mechanical may report an error - normal)...")
+        self.Refresh()
+        t0 = DateTime.Now
+        msg = run_until_commands(analysis)
+        secs = int((DateTime.Now - t0).TotalSeconds)
+        p = solve_out_path(analysis)
+        if p is None:
+            raise ValueError("solve.out not found" + ((": " + msg) if msg else ""))
+        cs = None
+        try:
+            cs = self.cs()
+        except:
+            pass
+        res = verify_result(analysis, cs, p)
+        head = ["Verify with solver", "Analysis : " + str(analysis.Name), "Duration : {} s".format(secs),
+                "solve.out: " + res["path"], "modified : " + res["mtime"]]
+        txt = result_text(res, head)
+        if res["problems"]:
+            show_nodes_in_model(res["problems"])
+        self._status("Verification finished: " + ("ALL PASS" if res["ok"] else "CHECK FAILED"),
+                     GREEN if res["ok"] else RED)
+        ReportForm("Verify with solver", res, txt).Show()
+
+
+for _f in list(Application.OpenForms):
+    try:
+        if str(_f.Text) == TITLE:
+            _f.Close()
+    except:
+        pass
+CC_CLEAN_FORM = CyclicForm()
+CC_CLEAN_FORM.Show()
